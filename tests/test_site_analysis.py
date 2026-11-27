@@ -147,16 +147,36 @@ def test_textured_canopy_detected_without_chm():
     assert not cls.canopy[:30, :30].any()
 
 
-def test_dry_lawn_is_plantable_but_scores_lower():
+def test_low_ndvi_ground_is_never_recommended():
+    """NDVI 0.10-0.20 (weathered concrete, mixed pixels, dry dirt) must not get sites."""
     grid, bands = make_scene()
-    green = rect(grid.shape, 20, 60, 20, 60)
-    dry = rect(grid.shape, 74, 114, 74, 114)
-    paint(bands, green, LAWN)
-    paint(bands, dry, DRY_LAWN)
+    dry = rect(grid.shape, 30, 110, 30, 110)
+    paint(bands, dry, DRY_LAWN)  # NDVI ≈ 0.17
     cls, sites = run(grid, bands, buffer_m=60)
-    assert cls.plantable[dry].mean() > 0.9
-    by_surface = {s["surface"]: s["suitability_score"] for s in sites}
-    assert by_surface["vegetation"] > by_surface["bare_soil"]
+    assert (cls.classes[dry] == LandCover.BARE).all()
+    assert not cls.plantable.any()
+    assert sites == []
+
+
+def test_concrete_with_ndvi_012_is_never_recommended():
+    grid, bands = make_scene()
+    patch = rect(grid.shape, 30, 110, 30, 110)
+    paint(bands, patch, dict(R=150, G=150, B=140, N=190))  # NDVI ≈ 0.12
+    _, sites = run(grid, bands, buffer_m=60)
+    assert sites == []
+
+
+def test_reported_site_ndvi_meets_minimum():
+    grid, bands = make_scene()
+    lawn = rect(grid.shape, 30, 100, 30, 100)
+    paint(bands, lawn, LAWN)
+    # Ring of marginal (NDVI ~0.22) pixels around the lawn
+    edge = rect(grid.shape, 26, 104, 26, 104) & ~lawn
+    paint(bands, edge, dict(R=100, G=110, B=80, N=157))
+    _, sites = run(grid, bands, buffer_m=60)
+    assert sites
+    for s in sites:
+        assert s["avg_ndvi"] >= 0.25
 
 
 def test_spacing_respected():
@@ -237,3 +257,15 @@ def test_invalid_slope_values_do_not_break_scoring():
     for s in sites:
         assert math.isfinite(s["avg_slope"])
         assert math.isfinite(s["suitability_score"])
+
+
+def test_lawn_enclosed_by_tree_ring_stays_plantable():
+    grid, bands = make_scene(base=LAWN)
+    yy, xx = np.indices(grid.shape)
+    d = np.hypot(yy - 67, xx - 67)
+    ring = (d >= 40) & (d <= 50)  # ring of trees around a 24 m-radius yard
+    bands["canopy_h"] = np.where(ring, 8.0, 0.0)
+    cls, sites = run(grid, bands)
+    assert cls.canopy[ring].all()
+    assert not cls.canopy[d < 30].any()
+    assert sites

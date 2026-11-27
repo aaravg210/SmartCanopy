@@ -145,7 +145,7 @@ Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 
 | Parameter | Default | Location |
 |-----------|---------|----------|
-| Impervious / vegetation NDVI | <0.10 / ≥0.20 (true NDVI, no upper cap) | `cv/site_analysis.py` |
+| Plantable NDVI | every pixel ≥0.20, site average ≥0.25 (true NDVI, no upper cap) | `cv/site_analysis.py` |
 | Existing canopy | CHM ≥2.5 m (texture fallback), +2 m buffer | `cv/site_analysis.py` |
 | Min clearance / spacing | 0.9 m / 6 m, max 8 sites | `cv/site_analysis.py` |
 | Slope max | 15° (3DEP 10 m collection, slope computed at 10 m) | `cv/site_analysis.py` |

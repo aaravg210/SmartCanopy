@@ -31,15 +31,17 @@ import numpy as np
 from scipy import ndimage
 
 # Bump whenever thresholds or scoring change, so cached results are invalidated.
-CV_VERSION = "2.0"
+CV_VERSION = "2.1"
 
 # ---------------------------------------------------------------------------
 # Classification thresholds (true NDVI, NAIP DN 0-255)
 # ---------------------------------------------------------------------------
 
 NDVI_IMPERVIOUS_MAX = 0.10      # below: concrete, asphalt, roofs, gravel
-# Between the two: bare soil / mulch / dry summer lawn
-NDVI_VEGETATION_MIN = 0.20      # above: living ground vegetation (lawn, groundcover)
+# Between the two: bare soil / mulch / dry lawn — but weathered concrete and
+# concrete/grass mixed pixels also land here in NAIP, so this band is NOT plantable.
+NDVI_VEGETATION_MIN = 0.20      # every plantable pixel must be at least this green
+SITE_MIN_AVG_NDVI = 0.25        # and a site's surrounding ground must average this
 
 WATER_NDVI_MAX = 0.0
 WATER_NIR_MAX = 60              # water absorbs NIR strongly
@@ -57,6 +59,7 @@ CANOPY_TEXTURE_STD_MIN = 18.0   # NIR std-dev (DN): crowns are rough, lawns smoo
 CANOPY_DARK_NDVI_MIN = 0.45
 CANOPY_DARK_VISIBLE_MAX = 60    # mean RGB (DN): crowns are darker than lawns
 CANOPY_MIN_AREA_M2 = 3.0        # ignore isolated textured specks
+CANOPY_MAX_HOLE_M2 = 4.0        # gaps inside a crown smaller than this count as canopy
 
 CANOPY_BUFFER_M = 2.0           # keep new trees out from under existing crowns
 MIN_COMPONENT_M2 = 4.0          # drop plantable fragments smaller than this
@@ -224,6 +227,17 @@ def _remove_small(mask: np.ndarray, min_pixels: int) -> np.ndarray:
     return keep[labeled]
 
 
+def _remove_large(mask: np.ndarray, max_pixels: int) -> np.ndarray:
+    """Keep only connected components with at most max_pixels pixels."""
+    if not mask.any():
+        return mask
+    labeled, _ = ndimage.label(mask)
+    sizes = np.bincount(labeled.ravel())
+    keep = sizes <= max_pixels
+    keep[0] = False
+    return keep[labeled]
+
+
 def _detect_canopy(bands: Dict[str, np.ndarray], ndvi: np.ndarray, valid: np.ndarray,
                    pixel_m: float) -> Tuple[np.ndarray, str]:
     ndvi0 = np.nan_to_num(ndvi, nan=-1.0)
@@ -238,9 +252,10 @@ def _detect_canopy(bands: Dict[str, np.ndarray], ndvi: np.ndarray, valid: np.nda
         dark_green = (ndvi0 >= CANOPY_DARK_NDVI_MIN) & (visible <= CANOPY_DARK_VISIBLE_MAX)
         canopy = valid & (textured | dark_green)
         source = "texture"
-    # Fill gaps inside crowns, then drop specks
+    # Fill small gaps inside crowns (not whole lawns enclosed by a ring of trees), drop specks
     canopy = ndimage.binary_closing(canopy, structure=np.ones((3, 3)), iterations=1)
-    canopy = ndimage.binary_fill_holes(canopy) & valid
+    holes = ndimage.binary_fill_holes(canopy) & ~canopy
+    canopy = (canopy | _remove_large(holes, int(round(CANOPY_MAX_HOLE_M2 / pixel_m ** 2)))) & valid
     canopy = _remove_small(canopy, int(round(CANOPY_MIN_AREA_M2 / pixel_m ** 2)))
     return canopy, source
 
@@ -283,7 +298,7 @@ def classify_land_cover(bands: Dict[str, np.ndarray], pixel_m: float,
     if infra_mask is not None:
         classes[valid & infra_mask] = LandCover.INFRASTRUCTURE
 
-    plantable = np.isin(classes, (LandCover.BARE, LandCover.VEGETATION))
+    plantable = classes == LandCover.VEGETATION
     if canopy.any():
         dist_to_canopy = ndimage.distance_transform_edt(~canopy) * pixel_m
         plantable &= dist_to_canopy > CANOPY_BUFFER_M
@@ -361,8 +376,8 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
     if not candidates.any():
         return []
 
-    # Mean NDVI of plantable ground in a ~1 m neighbourhood
-    win = 2 * max(1, int(round(1.0 / p))) + 1
+    # Mean NDVI of plantable ground in a ~2 m neighbourhood
+    win = 2 * max(1, int(round(2.0 / p))) + 1
     ndvi0 = np.nan_to_num(cls.ndvi, nan=0.0)
     pf = cls.plantable.astype(np.float64)
     num = ndimage.uniform_filter(ndvi0 * pf, size=win)
@@ -370,12 +385,15 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
     ok = den > 1e-6
     ndvi_local = np.zeros(shape)
     ndvi_local[ok] = num[ok] / den[ok]
+    candidates &= ndvi_local >= SITE_MIN_AVG_NDVI
+    if not candidates.any():
+        return []
 
     dist_building = _distance_to(building_mask, p, shape)
     dist_road = _distance_to(road_mask, p, shape)
 
     space_s = np.clip((clearance - MIN_CLEARANCE_M) / (SPACE_FULL_M - MIN_CLEARANCE_M), 0, 1)
-    surface_s = np.clip((ndvi_local - NDVI_IMPERVIOUS_MAX) / (0.40 - NDVI_IMPERVIOUS_MAX), 0, 1)
+    surface_s = np.clip((ndvi_local - SITE_MIN_AVG_NDVI) / (0.50 - SITE_MIN_AVG_NDVI), 0, 1)
     if dist_building is None:
         building_s = np.full(shape, BUILDING_SCORE_UNKNOWN)
     else:
@@ -432,6 +450,8 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
         if not math.isfinite(avg_slope):
             avg_slope = 0.0
 
+        if avg_ndvi < SITE_MIN_AVG_NDVI:
+            continue  # never show the user a site whose reported NDVI is below the bar
         area_px = int(comp_sizes[labeled[r, c]])
         lat, lon = grid.pixel_to_latlon(r, c)
         sites.append({
@@ -446,7 +466,7 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
             "area_m2": round(area_px * p * p, 1),
             "avg_ndvi": avg_ndvi,
             "avg_slope": avg_slope,
-            "surface": "vegetation" if ndvi_local[r, c] >= NDVI_VEGETATION_MIN else "bare_soil",
+            "surface": "vegetation",
             "distance_to_building_m": (None if dist_building is None
                                        else _finite_or_none(dist_building[r, c])),
             "distance_to_road_m": (None if dist_road is None
