@@ -80,7 +80,7 @@ export async function analyzeAddressWithPolling(
     onProgress?: (message: string) => void
   } = {}
 ): Promise<AnalysisResponse> {
-  const { intervalMs = 3000, timeoutMs = 240_000, onProgress } = options
+  const { intervalMs = 2000, timeoutMs = 90_000, onProgress } = options
 
   // Geocode first for accuracy
   const coords = await geocodeAddress(request.address)
@@ -115,7 +115,7 @@ export async function analyzeAddressWithPolling(
     }
   }
 
-  throw new Error('Analysis timed out after 4 minutes — please try again')
+  throw new Error('Analysis timed out after 90 seconds — please try again')
 }
 
 /**

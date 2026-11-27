@@ -1,239 +1,256 @@
-# OpenStreetMap Integration
-# Filters planting sites using road, building, and parking footprints.
-# For Bay Area deployments: pre-cache county OSM data with scripts/refresh_osm_cache.py
-# and set OSM_CACHE_DIR to avoid live fetching on every analysis.
+"""
+OpenStreetMap infrastructure masks for planting-site analysis.
 
+Fast path: a local GeoPackage built by `python scripts/refresh_osm_cache.py`
+(layers: roads, buildings, parking, leisure). Each request reads only the
+features in its bounding box via the GeoPackage R-tree index (~tens of ms).
+
+Fallback: ONE combined live Overpass query with a short timeout. If that also
+fails, analysis continues NDVI-only (NDVI already rejects roofs and pavement;
+OSM is a safety net) and the result is flagged `osm_available: False`.
+
+Public Overpass routinely takes 60-90 s per query or returns 502, which is why
+the request path must never depend on it.
+"""
+
+import logging
 import os
-import osmnx as ox
+from typing import Dict, Optional
+
 import geopandas as gpd
-from shapely.geometry import Point, box
 import numpy as np
-from PIL import Image
-import rasterio
 from rasterio import features
+from shapely.geometry import box
 
-# Clearance distances (meters) — planted trees must not be closer than these
-BUFFER_ROAD_M = 2        # minimal — NDVI excludes asphalt; OSM is a safety net for centerlines
-BUFFER_BUILDING_M = 3   # green rooftops can have NDVI 0.2-0.5 and fool the NDVI filter
-BUFFER_PARKING_M = 2    # asphalt mostly excluded by NDVI already
-BUFFER_LEISURE_M = 1    # hard-surface leisure features (tennis courts, pools, pitches)
+from cv.site_analysis import Grid
 
-# A site is rejected if ANY excluded pixel falls within this radius of its centre (pixels).
-# Set to 0 to reject only when the exact centre pixel is excluded.
-SITE_REJECTION_RADIUS_PX = 5
+logger = logging.getLogger(__name__)
 
-# Path to pre-downloaded Bay Area OSM GeoPackage files.
-# Set environment variable OSM_CACHE_DIR to override, or keep as default.
-_DEFAULT_CACHE_DIR = os.path.join(os.path.dirname(__file__), "cache")
+_DEFAULT_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 OSM_CACHE_DIR = os.environ.get("OSM_CACHE_DIR", _DEFAULT_CACHE_DIR)
+OSM_GPKG_PATH = os.path.join(OSM_CACHE_DIR, "osm_ocf.gpkg")
+# Older per-layer cache files, still honoured if present
+LEGACY_GPKG = {
+    "roads": os.path.join(OSM_CACHE_DIR, "ocf_roads.gpkg"),
+    "buildings": os.path.join(OSM_CACHE_DIR, "ocf_buildings.gpkg"),
+    "parking": os.path.join(OSM_CACHE_DIR, "ocf_parking.gpkg"),
+}
 
-CACHE_ROADS_PATH = os.path.join(OSM_CACHE_DIR, "ocf_roads.gpkg")
-CACHE_BUILDINGS_PATH = os.path.join(OSM_CACHE_DIR, "ocf_buildings.gpkg")
-CACHE_PARKING_PATH = os.path.join(OSM_CACHE_DIR, "ocf_parking.gpkg")
+LAYERS = ("roads", "buildings", "parking", "leisure")
+
+# Tags per layer (used by the live fallback and the cache refresh script)
+LAYER_TAGS = {
+    "roads": {"highway": True},
+    "buildings": {"building": True},
+    "parking": {"amenity": "parking"},
+    # Hard-surface / non-plantable leisure. Parks and gardens are deliberately excluded.
+    "leisure": {"leisure": ["tennis_court", "swimming_pool", "pitch", "sports_centre",
+                            "track", "ice_rink", "golf_course", "playground"]},
+}
+
+LIVE_TIMEOUT_S = 10
+
+# Clearance buffers (metres)
+BUFFER_BUILDING_M = 3.0
+BUFFER_PARKING_M = 1.0
+BUFFER_LEISURE_M = 1.0
+# Roads are mapped as centre-lines: buffer by an approximate half carriageway width
+ROAD_HALF_WIDTH_M = {
+    "motorway": 12.0, "trunk": 10.0, "primary": 7.0, "secondary": 6.0, "tertiary": 5.0,
+    "motorway_link": 5.0, "trunk_link": 5.0, "primary_link": 4.5, "secondary_link": 4.5,
+    "tertiary_link": 4.0, "residential": 4.0, "unclassified": 4.0, "living_street": 3.5,
+    "service": 2.5, "road": 4.0, "busway": 4.0,
+    "footway": 1.0, "path": 1.0, "cycleway": 1.0, "pedestrian": 1.5, "steps": 1.0,
+    "track": 1.5, "bridleway": 1.0, "corridor": 1.0,
+}
+ROAD_HALF_WIDTH_DEFAULT_M = 3.0
+# Highway values that are not hard surfaces
+ROAD_IGNORE = {"proposed", "construction", "abandoned", "razed", "disused", "platform"}
 
 
 class OSMFilter:
-    """Filters planting sites using OpenStreetMap infrastructure data."""
+    """Loads OSM infrastructure and rasterises it onto an analysis grid."""
 
     def __init__(self):
-        self._roads_cache: gpd.GeoDataFrame = None
-        self._buildings_cache: gpd.GeoDataFrame = None
-        self._parking_cache: gpd.GeoDataFrame = None
-        self._cache_loaded = False
-        print("✓ OSM Filter initialized")
+        self.gpkg_available = os.path.exists(OSM_GPKG_PATH)
+        self.legacy_available = {k: os.path.exists(p) for k, p in LEGACY_GPKG.items()}
+        src = ("osm_ocf.gpkg" if self.gpkg_available
+               else "legacy gpkg" if any(self.legacy_available.values()) else "live Overpass only")
+        print(f"✓ OSM Filter initialized ({src})")
 
-    def _load_cache(self):
-        """Load pre-downloaded Bay Area OSM data from disk (fast path)."""
-        if self._cache_loaded:
-            return
-        try:
-            if os.path.exists(CACHE_ROADS_PATH):
-                self._roads_cache = gpd.read_file(CACHE_ROADS_PATH)
-                print(f"  ✓ Loaded OSM roads cache ({len(self._roads_cache)} features)")
-            if os.path.exists(CACHE_BUILDINGS_PATH):
-                self._buildings_cache = gpd.read_file(CACHE_BUILDINGS_PATH)
-                print(f"  ✓ Loaded OSM buildings cache ({len(self._buildings_cache)} features)")
-            if os.path.exists(CACHE_PARKING_PATH):
-                self._parking_cache = gpd.read_file(CACHE_PARKING_PATH)
-                print(f"  ✓ Loaded OSM parking cache ({len(self._parking_cache)} features)")
-            self._cache_loaded = True
-        except Exception as e:
-            print(f"  ⚠  Could not load OSM cache: {e} — will fetch live")
+    # ------------------------------------------------------------------ fetch
 
-    def _clip_to_bbox(self, gdf: gpd.GeoDataFrame, bbox_geom) -> gpd.GeoDataFrame:
-        """Spatial clip to a bounding box geometry (WGS84)."""
-        if gdf is None or len(gdf) == 0:
-            return gpd.GeoDataFrame()
-        return gdf[gdf.intersects(bbox_geom)].copy()
-
-    def get_infrastructure_data(self, lat: float, lon: float, buffer_m: int = 100):
+    def get_infrastructure_data(self, grid: Grid) -> Dict:
         """
-        Return road, building, and parking GeoDataFrames for a location.
-
-        Uses pre-downloaded Bay Area cache files when available; falls back to
-        live OSM API fetch.
+        Return {'roads','buildings','parking','leisure': GeoDataFrame (EPSG:4326),
+                'available': bool, 'source': str} for the grid's bounding box.
         """
-        print(f"Fetching OpenStreetMap data for ({lat:.5f}, {lon:.5f})…")
-        self._load_cache()
+        bbox = grid.bbox_wgs84()
+        layers: Dict[str, Optional[gpd.GeoDataFrame]] = {name: None for name in LAYERS}
+        sources = set()
 
-        # Build a bounding-box polygon slightly larger than the analysis area
-        # so we catch infrastructure that straddles the edge.
-        metres_per_deg_lat = 111320
-        metres_per_deg_lon = 111320 * np.cos(np.radians(lat))
-        lat_buf = (buffer_m + 20) / metres_per_deg_lat
-        lon_buf = (buffer_m + 20) / metres_per_deg_lon
-        bbox_geom = box(lon - lon_buf, lat - lat_buf, lon + lon_buf, lat + lat_buf)
+        for name in LAYERS:
+            gdf = None
+            if self.gpkg_available:
+                gdf = self._read_gpkg(OSM_GPKG_PATH, bbox, layer=name)
+            elif self.legacy_available.get(name):
+                gdf = self._read_gpkg(LEGACY_GPKG[name], bbox)
+            if gdf is not None:
+                layers[name] = gdf
+                sources.add("cache")
 
-        roads = self._fetch_layer(
-            "roads", lat, lon, buffer_m, bbox_geom,
-            self._roads_cache, {"highway": True}
-        )
-        buildings = self._fetch_layer(
-            "buildings", lat, lon, buffer_m, bbox_geom,
-            self._buildings_cache, {"building": True}
-        )
-        parking = self._fetch_layer(
-            "parking", lat, lon, buffer_m, bbox_geom,
-            self._parking_cache, {"amenity": "parking"}
-        )
-        # Hard-surface leisure features — tennis courts, pools, sports pitches, etc.
-        # Parks/gardens are intentionally excluded from this fetch (they are valid planting areas).
-        leisure = self._fetch_layer(
-            "leisure", lat, lon, buffer_m, bbox_geom,
-            None,  # no pre-downloaded cache; always live
-            {"leisure": ["tennis_court", "swimming_pool", "pitch", "sports_centre",
-                         "track", "ice_rink", "golf_course"]}
-        )
+        missing = [n for n, g in layers.items() if g is None]
+        if missing:
+            live = self._fetch_live(bbox, missing)
+            if live is not None:
+                layers.update(live)
+                sources.add("live")
 
-        return {"roads": roads, "buildings": buildings, "parking": parking, "leisure": leisure}
+        available = all(layers[n] is not None for n in ("roads", "buildings"))
+        out = {n: (g if g is not None else gpd.GeoDataFrame(geometry=[], crs="EPSG:4326"))
+               for n, g in layers.items()}
+        out["available"] = available
+        out["source"] = "+".join(sorted(sources)) or "none"
+        return out
 
-    def _fetch_layer(self, name: str, lat: float, lon: float, buffer_m: int,
-                     bbox_geom, cache: gpd.GeoDataFrame, tags: dict) -> gpd.GeoDataFrame:
-        """Return features for one layer, preferring cache over live API."""
-        if cache is not None and len(cache) > 0:
-            result = self._clip_to_bbox(cache, bbox_geom)
-            print(f"  - {name} (cache): {len(result)} features")
-            return result
-
-        # Live fetch fallback
+    @staticmethod
+    def _read_gpkg(path: str, bbox, layer: Optional[str] = None) -> Optional[gpd.GeoDataFrame]:
         try:
-            gdf = ox.features.features_from_point(
-                (lat, lon), tags=tags, dist=buffer_m
-            )
-            print(f"  ✓ {name} (live): {len(gdf)} features")
+            gdf = gpd.read_file(path, layer=layer, bbox=bbox)
+            if gdf.crs is None:
+                gdf = gdf.set_crs("EPSG:4326")
             return gdf
         except Exception as e:
-            print(f"  ⚠  No {name} found or error: {e}")
-            return gpd.GeoDataFrame()
+            logger.warning(f"Could not read OSM cache {path} layer={layer}: {e}")
+            return None
 
-    def create_exclusion_mask(self, osm_data: dict, lat: float, lon: float,
-                              image_width: int, image_height: int,
-                              buffer_m: int = 100) -> np.ndarray:
+    @staticmethod
+    def _fetch_live(bbox, layer_names) -> Optional[Dict[str, gpd.GeoDataFrame]]:
+        """One combined Overpass query for all missing layers, with a hard timeout."""
+        try:
+            import osmnx as ox
+            ox.settings.requests_timeout = LIVE_TIMEOUT_S
+            ox.settings.overpass_rate_limit = False
+            tags: Dict = {}
+            for n in layer_names:
+                for k, v in LAYER_TAGS[n].items():
+                    if k in tags and tags[k] is not True:
+                        tags[k] = list(set(_as_list(tags[k]) + _as_list(v)))
+                    else:
+                        tags[k] = v
+            gdf = ox.features.features_from_polygon(box(*bbox), tags=tags)
+        except Exception as e:
+            logger.warning(f"Live OSM fetch failed ({type(e).__name__}: {str(e)[:120]})")
+            return None
+        return {n: split_layer(gdf, n) for n in layer_names}
+
+    # ------------------------------------------------------------------ rasterise
+
+    def rasterize(self, osm_data: Dict, grid: Grid) -> Dict[str, Optional[np.ndarray]]:
         """
-        Build a binary mask of pixels to EXCLUDE from planting.
+        Rasterise OSM layers onto the grid.
 
-        Uses larger clearance buffers than the original implementation to be more
-        conservative. The mask is True where planting is NOT allowed.
+        Returns {'infra': buffered union of all layers (planting forbidden),
+                 'buildings': raw building footprints, 'roads': road surface}.
+        Masks are None when OSM data is unavailable.
         """
-        print("Creating exclusion mask from OSM data…")
+        if not osm_data.get("available"):
+            infra = self._burn(self._buffered(osm_data, grid), grid)  # whatever we have
+            return {"infra": infra, "buildings": None, "roads": None}
 
-        metres_per_degree_lat = 111320
-        metres_per_degree_lon = 111320 * np.cos(np.radians(lat))
-        lat_buf = buffer_m / metres_per_degree_lat
-        lon_buf = buffer_m / metres_per_degree_lon
+        layers_utm = {n: _to_crs(osm_data[n], grid.crs) for n in LAYERS}
+        buildings = self._burn(_polygons(layers_utm["buildings"]).geometry, grid)
+        road_geoms = _road_surface(layers_utm["roads"])
+        roads = self._burn(road_geoms, grid)
+        infra = self._burn(self._buffered(osm_data, grid, layers_utm), grid)
+        return {"infra": infra, "buildings": buildings, "roads": roads}
 
-        bounds = {
-            "minx": lon - lon_buf, "maxx": lon + lon_buf,
-            "miny": lat - lat_buf, "maxy": lat + lat_buf,
-        }
+    @staticmethod
+    def _buffered(osm_data: Dict, grid: Grid, layers_utm: Optional[Dict] = None):
+        if layers_utm is None:
+            layers_utm = {n: _to_crs(osm_data[n], grid.crs) for n in LAYERS}
+        geoms = []
+        geoms += list(_road_surface(layers_utm["roads"]))
+        geoms += list(_polygons(layers_utm["buildings"]).geometry.buffer(BUFFER_BUILDING_M))
+        geoms += list(_polygons(layers_utm["parking"]).geometry.buffer(BUFFER_PARKING_M))
+        geoms += list(_polygons(layers_utm["leisure"]).geometry.buffer(BUFFER_LEISURE_M))
+        return geoms
 
-        from rasterio.transform import from_bounds
-        transform = from_bounds(
-            bounds["minx"], bounds["miny"],
-            bounds["maxx"], bounds["maxy"],
-            image_width, image_height,
-        )
+    @staticmethod
+    def _burn(geoms, grid: Grid) -> np.ndarray:
+        shapes = [(g, 1) for g in geoms if g is not None and not g.is_empty]
+        if not shapes:
+            return np.zeros(grid.shape, dtype=bool)
+        return features.rasterize(shapes, out_shape=grid.shape, transform=grid.affine,
+                                  fill=0, dtype=np.uint8, all_touched=True).astype(bool)
 
-        exclusion_mask = np.zeros((image_height, image_width), dtype=bool)
 
-        layer_buffers = {
-            "roads": BUFFER_ROAD_M,
-            "buildings": BUFFER_BUILDING_M,
-            "parking": BUFFER_PARKING_M,
-            "leisure": BUFFER_LEISURE_M,
-        }
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
 
-        for name, gdf in osm_data.items():
-            if len(gdf) == 0:
-                continue
-            clearance_m = layer_buffers.get(name, BUFFER_ROAD_M)
-            print(f"  - Masking {name} (buffer: {clearance_m}m)…")
-            try:
-                gdf_buf = gdf.copy()
-                gdf_buf = gdf_buf.to_crs(epsg=3857)
-                gdf_buf["geometry"] = gdf_buf.geometry.buffer(clearance_m)
-                gdf_buf = gdf_buf.to_crs(epsg=4326)
+def _as_list(v):
+    return list(v) if isinstance(v, (list, tuple, set)) else [v]
 
-                shapes = [(geom, 1) for geom in gdf_buf.geometry if geom is not None]
-                if not shapes:
-                    continue
 
-                mask_layer = features.rasterize(
-                    shapes,
-                    out_shape=(image_height, image_width),
-                    transform=transform,
-                    fill=0,
-                    dtype=np.uint8,
-                )
-                exclusion_mask |= mask_layer.astype(bool)
-            except Exception as e:
-                print(f"    ⚠  Error masking {name}: {e}")
+def _to_crs(gdf: gpd.GeoDataFrame, crs: str) -> gpd.GeoDataFrame:
+    if gdf is None or len(gdf) == 0:
+        return gpd.GeoDataFrame(geometry=[], crs=crs)
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    return gdf.to_crs(crs)
 
-        excluded_pct = exclusion_mask.sum() / (image_width * image_height) * 100
-        print(f"✓ Exclusion mask: {excluded_pct:.1f}% of image excluded")
-        return exclusion_mask
 
-    def filter_planting_sites(self, suitable_sites: list,
-                               exclusion_mask: np.ndarray) -> list:
-        """
-        Remove planting sites that overlap with excluded infrastructure.
+def _polygons(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    if len(gdf) == 0:
+        return gdf
+    return gdf[gdf.geometry.geom_type.isin(["Polygon", "MultiPolygon"])]
 
-        A site is rejected if its centre pixel OR any pixel within
-        SITE_REJECTION_RADIUS_PX of its centre is excluded (zero-tolerance
-        for safety — the old 30 % threshold was too permissive).
-        """
-        print("Filtering planting sites against infrastructure mask…")
-        filtered = []
 
-        for site in suitable_sites:
-            x, y = site["location"]
+def _road_surface(roads_utm: gpd.GeoDataFrame):
+    """Buffer road lines by a per-class half width; polygons (areas) by 0.5 m."""
+    if len(roads_utm) == 0:
+        return []
+    out = []
+    hw = roads_utm["highway"] if "highway" in roads_utm.columns else None
+    for i, geom in enumerate(roads_utm.geometry):
+        if geom is None or geom.is_empty or geom.geom_type in ("Point", "MultiPoint"):
+            continue
+        cls = str(hw.iloc[i]) if hw is not None else ""
+        if cls in ROAD_IGNORE:
+            continue
+        if geom.geom_type in ("Polygon", "MultiPolygon"):
+            out.append(geom.buffer(0.5))
+        else:
+            out.append(geom.buffer(ROAD_HALF_WIDTH_M.get(cls, ROAD_HALF_WIDTH_DEFAULT_M)))
+    return out
 
-            # Check centre pixel
-            if exclusion_mask[y, x]:
-                continue
 
-            # Check neighbourhood radius
-            if SITE_REJECTION_RADIUS_PX > 0:
-                r = SITE_REJECTION_RADIUS_PX
-                y_min = max(0, y - r)
-                y_max = min(exclusion_mask.shape[0], y + r + 1)
-                x_min = max(0, x - r)
-                x_max = min(exclusion_mask.shape[1], x + r + 1)
-                if exclusion_mask[y_min:y_max, x_min:x_max].any():
-                    continue
-
-            filtered.append(site)
-
-        print(f"✓ Filtered: {len(suitable_sites)} → {len(filtered)} sites "
-              f"({len(suitable_sites) - len(filtered)} removed near infrastructure)")
-        return filtered
+def split_layer(gdf: gpd.GeoDataFrame, layer: str) -> gpd.GeoDataFrame:
+    """Pick the features belonging to one layer out of a combined-tags OSM result."""
+    if gdf is None or len(gdf) == 0:
+        return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+    (key, val), = LAYER_TAGS[layer].items()
+    if key not in gdf.columns:
+        return gpd.GeoDataFrame(geometry=[], crs=gdf.crs)
+    col = gdf[key]
+    if val is True:
+        sel = col.notna()
+    else:
+        sel = col.isin(_as_list(val))
+    keep = [c for c in ("geometry", key, "name") if c in gdf.columns]
+    return gdf.loc[sel, keep].copy()
 
 
 if __name__ == "__main__":
-    osm_filter = OSMFilter()
+    import time
     lat, lon = 37.33548, -121.88823  # San Jose City Hall
-    osm_data = osm_filter.get_infrastructure_data(lat, lon, buffer_m=100)
-    print("\n✓ OSM Filter working")
-    print(f"  Roads: {len(osm_data['roads'])}")
-    print(f"  Buildings: {len(osm_data['buildings'])}")
-    print(f"  Parking: {len(osm_data['parking'])}")
+    g = Grid.centered_on(lat, lon, 40)
+    f = OSMFilter()
+    t = time.time()
+    data = f.get_infrastructure_data(g)
+    masks = f.rasterize(data, g)
+    print(f"source={data['source']} available={data['available']} in {time.time() - t:.1f}s")
+    for n in LAYERS:
+        print(f"  {n}: {len(data[n])} features")
+    print(f"  infra mask covers {masks['infra'].mean() * 100:.1f}% of grid")

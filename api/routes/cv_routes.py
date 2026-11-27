@@ -21,6 +21,7 @@ from planting_site_detector import PlantingSiteDetector
 from agent.services.plant_database import DatabaseManager, PlantingSite
 from agent.services.cache_service import CacheService
 from agent.config import settings
+from cv.site_analysis import CV_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,13 @@ _detector: Optional[PlantingSiteDetector] = None
 _detector_lock = threading.Lock()
 
 JOB_TTL_SECONDS = 3600
+JOB_TIMEOUT_SECONDS = 60
 ANALYSIS_CACHE_TTL = 86400  # 24 hours
+
+SQ_FT_PER_M2 = 10.7639
+FT_PER_M = 3.28084
+NEARBY_ROAD_M = 8.0       # site counts as "near a road" within this distance
+NEARBY_BUILDING_M = 6.0   # ...and "near a building"
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +79,9 @@ class PlantingSiteResponse(BaseModel):
     suitability_score: float
     has_nearby_roads: bool
     has_nearby_buildings: bool
+    max_canopy_diameter_ft: Optional[int] = None
+    size_class: Optional[str] = None  # small | medium | large
+    surface: Optional[str] = None     # vegetation | bare_soil
 
 
 class ExistingTreeResponse(BaseModel):
@@ -171,13 +181,19 @@ def _slope_category(v: float) -> str:
     return "steep"
 
 
+def _analysis_cache_key(request: AnalysisRequest) -> str:
+    # Includes the algorithm version so results from an older pipeline are never served.
+    return (f"analysis:v{CV_VERSION}:{request.latitude:.5f}:{request.longitude:.5f}"
+            f":{request.buffer_m}")
+
+
 # ---------------------------------------------------------------------------
 # Background job
 # ---------------------------------------------------------------------------
 
 async def _run_analysis_job(job_id: str, request: AnalysisRequest):
     """Run the full CV pipeline as a background task and persist results."""
-    await _set_job(job_id, {"status": "running", "message": "Downloading satellite imagery and running analysis…"})
+    await _set_job(job_id, {"status": "running", "message": "Fetching satellite imagery and analyzing ground cover…"})
 
     try:
         detector = get_detector()
@@ -186,81 +202,104 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
         if request.latitude is not None and request.longitude is not None:
             coords = (request.latitude, request.longitude)
 
-        # Run the blocking CV pipeline in a thread so we don't block the event loop
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            None,
-            lambda: detector.analyze_address(
-                address=request.address,
-                buffer_m=request.buffer_m,
-                coords=coords,
+        # Run the blocking CV pipeline in a thread so we don't block the event loop,
+        # with a hard cap so a hung network call becomes an error instead of an endless poll.
+        loop = asyncio.get_running_loop()
+        try:
+            result = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: detector.analyze_address(
+                        address=request.address,
+                        buffer_m=request.buffer_m,
+                        coords=coords,
+                        save_images=request.save_images,
+                    ),
+                ),
+                timeout=JOB_TIMEOUT_SECONDS,
             )
-        )
+        except asyncio.TimeoutError:
+            await _set_job(job_id, {
+                "status": "error",
+                "message": f"Analysis took longer than {JOB_TIMEOUT_SECONDS}s — please try again.",
+            })
+            return
 
         if result is None:
             await _set_job(job_id, {
                 "status": "error",
-                "message": "Analysis failed — could not geocode the address or download imagery.",
+                "message": "Analysis failed — could not geocode the address or no satellite imagery is available here.",
             })
             return
 
         analysis_id = str(uuid.uuid4())
         imagery = result["imagery"]
-        center_lat = imagery["coordinates"][0]
-        center_lon = imagery["coordinates"][1]
-
-        sq_feet_per_pixel = ((2 * request.buffer_m / 512) ** 2) * 10.76
+        center_lat, center_lon = result["coordinates"]
 
         db_manager = get_db_manager()
         site_responses = []
         site_records = []
-        osm_data = result.get("osm_data", {})
-        _roads = osm_data.get("roads")
-        _buildings = osm_data.get("buildings")
-        has_nearby_roads = _roads is not None and len(_roads) > 0
-        has_nearby_buildings = _buildings is not None and len(_buildings) > 0
 
         for site_data in result["planting_sites"]:
             site_id = str(uuid.uuid4())
             avg_ndvi = site_data["avg_ndvi"]
             avg_slope = site_data["avg_slope"]
-            area_sq_ft = int(site_data["area_pixels"] * sq_feet_per_pixel)
-            location_pixels = site_data["location"]
+            area_sq_ft = int(site_data["area_m2"] * SQ_FT_PER_M2)
+            d_road = site_data.get("distance_to_road_m")
+            d_bldg = site_data.get("distance_to_building_m")
+            near_road = d_road is not None and d_road <= NEARBY_ROAD_M
+            near_building = d_bldg is not None and d_bldg <= NEARBY_BUILDING_M
+            px, py = site_data["location"]
 
             site_records.append(PlantingSite(
                 site_id=site_id,
                 analysis_id=analysis_id,
                 address=result["address"],
-                latitude=center_lat,
-                longitude=center_lon,
-                location_pixels={"x": int(location_pixels[0]), "y": int(location_pixels[1])},
+                latitude=site_data["location_lat"],
+                longitude=site_data["location_lon"],
+                location_pixels={"x": int(px), "y": int(py), "pixel_m": site_data["pixel_m"]},
                 avg_ndvi=round(avg_ndvi, 3),
                 avg_slope=round(avg_slope, 2),
                 area_pixels=int(site_data["area_pixels"]),
                 suitability_score=round(site_data["suitability_score"], 3),
-                osm_data={"roads": has_nearby_roads, "buildings": has_nearby_buildings},
+                osm_data={
+                    "roads": near_road,
+                    "buildings": near_building,
+                    "distance_to_road_m": d_road,
+                    "distance_to_building_m": d_bldg,
+                    "osm_available": result["osm_available"],
+                },
+                exclusion_warnings={
+                    "max_canopy_diameter_m": site_data["max_canopy_diameter_m"],
+                    "size_class": site_data["size_class"],
+                    "surface": site_data["surface"],
+                },
                 rgb_image_path=imagery.get("rgb_path"),
                 ndvi_image_path=imagery.get("ndvi_path"),
-                slope_image_path=imagery.get("slope_path"),
+                slope_image_path=imagery.get("landcover_path"),
             ))
 
             site_responses.append({
                 "site_id": site_id,
-                "location_lat": site_data.get("location_lat", center_lat),
-                "location_lon": site_data.get("location_lon", center_lon),
+                "location_lat": site_data["location_lat"],
+                "location_lon": site_data["location_lon"],
                 "avg_ndvi": round(avg_ndvi, 3),
                 "ndvi_category": _ndvi_category(avg_ndvi),
                 "avg_slope": round(avg_slope, 2),
                 "slope_category": _slope_category(avg_slope),
                 "area_sq_ft": area_sq_ft,
                 "suitability_score": round(site_data["suitability_score"], 3),
-                "has_nearby_roads": has_nearby_roads,
-                "has_nearby_buildings": has_nearby_buildings,
+                "has_nearby_roads": near_road,
+                "has_nearby_buildings": near_building,
+                "max_canopy_diameter_ft": round(site_data["max_canopy_diameter_m"] * FT_PER_M),
+                "size_class": site_data["size_class"],
+                "surface": site_data["surface"],
             })
 
-        async with db_manager.get_session() as session:
-            session.add_all(site_records)
-            await session.commit()
+        if site_records:
+            async with db_manager.get_session() as session:
+                session.add_all(site_records)
+                await session.commit()
 
         final = {
             "analysis_id": analysis_id,
@@ -270,19 +309,24 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
             "planting_sites": site_responses,
             "existing_trees": [],
             "existing_trees_count": 0,
-            "imagery_saved": request.save_images,
+            "imagery_saved": bool(imagery.get("rgb_path")),
             "timestamp": datetime.utcnow().isoformat(),
+            "stats": result["stats"],
+            "osm_available": result["osm_available"],
+            "naip_date": result["naip_date"],
+            "cv_version": result["cv_version"],
         }
 
         # Cache result by location so the same address returns instantly next time
         if request.latitude is not None and request.longitude is not None:
             cache = await get_cache()
             if cache:
-                cache_key = f"analysis:{request.latitude:.4f}:{request.longitude:.4f}"
-                await cache.set(cache_key, json.dumps(final), ttl=ANALYSIS_CACHE_TTL)
+                await cache.set(_analysis_cache_key(request), json.dumps(final), ttl=ANALYSIS_CACHE_TTL)
 
-        await _set_job(job_id, {"status": "complete", "message": f"Found {len(site_responses)} planting sites.", "result": final})
-        logger.info(f"[job {job_id}] complete — {len(site_responses)} sites stored")
+        message = (f"Found {len(site_responses)} planting sites." if site_responses
+                   else "No open ground with enough room for a tree was found near this address.")
+        await _set_job(job_id, {"status": "complete", "message": message, "result": final})
+        logger.info(f"[job {job_id}] complete — {len(site_responses)} sites in {result['timings'].get('total')}s")
 
     except Exception as e:
         logger.error(f"[job {job_id}] failed: {e}", exc_info=True)
@@ -308,8 +352,7 @@ async def analyze_address(request: AnalysisRequest, background_tasks: Background
     if request.latitude is not None and request.longitude is not None:
         cache = await get_cache()
         if cache:
-            cache_key = f"analysis:{request.latitude:.4f}:{request.longitude:.4f}"
-            cached = await cache.get(cache_key)
+            cached = await cache.get(_analysis_cache_key(request))
             if cached:
                 job_id = str(uuid.uuid4())
                 await _set_job(job_id, {"status": "complete", "message": "Served from cache.", "result": json.loads(cached)})
@@ -328,7 +371,7 @@ async def get_job_status(job_id: str):
 
     `status` values:
     - `pending` — queued, not yet started
-    - `running` — analysis in progress (typically 60–120 s)
+    - `running` — analysis in progress (typically 5–15 s)
     - `complete` — finished; `result` contains the full analysis
     - `error` — failed; `message` explains why
     """
@@ -353,7 +396,11 @@ async def get_analysis(analysis_id: str):
             if not sites:
                 raise HTTPException(status_code=404, detail=f"No analysis found with ID: {analysis_id}")
 
-            sq_feet_per_pixel = ((2 * 100 / 512) ** 2) * 10.76  # assumes default 100m buffer
+            def _area_sq_ft(site) -> int:
+                px = site.location_pixels or {}
+                if "pixel_m" in px:
+                    return int(site.area_pixels * px["pixel_m"] ** 2 * SQ_FT_PER_M2)
+                return int(site.area_pixels * ((2 * 100 / 512) ** 2) * 10.76)  # pre-v2 rows
 
             return {
                 "analysis_id": analysis_id,
@@ -368,7 +415,7 @@ async def get_analysis(analysis_id: str):
                         "longitude": s.longitude,
                         "avg_ndvi": round(s.avg_ndvi, 3),
                         "avg_slope": round(s.avg_slope, 2),
-                        "area_sq_ft": int(s.area_pixels * sq_feet_per_pixel),
+                        "area_sq_ft": _area_sq_ft(s),
                         "suitability_score": round(s.suitability_score, 3),
                     }
                     for s in sites

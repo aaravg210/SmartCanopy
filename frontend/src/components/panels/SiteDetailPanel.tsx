@@ -39,8 +39,13 @@ export default function SiteDetailPanel({ site, analysisAddress }: SiteDetailPan
   }
   const colors = priorityColors[priorityLevel]
 
-  // Derive max tree height from site area: small sites need smaller trees
-  const maxHeightFt = site.area_sq_ft < 400 ? 25 : site.area_sq_ft < 900 ? 35 : 50
+  // Derive max tree height from the room available for the canopy (CV v2+),
+  // falling back to open area for older results: small sites need smaller trees
+  const canopyFt = site.max_canopy_diameter_ft
+  const maxHeightFt =
+    canopyFt !== undefined
+      ? canopyFt < 20 ? 25 : canopyFt < 32 ? 35 : 50
+      : site.area_sq_ft < 400 ? 25 : site.area_sq_ft < 900 ? 35 : 50
 
   // Rank species by fit for this specific site
   const rankForSite = (sp: SpeciesData): number => {

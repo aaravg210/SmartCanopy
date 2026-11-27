@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 SmartCanopy is an AI-powered urban tree planting system that:
 1. Identifies optimal planting locations using satellite imagery (NAIP from Google Earth Engine)
-2. Detects existing trees using DeepForest (pre-trained object detection)
-3. Analyzes vegetation health (NDVI) and terrain (slope)
-4. Filters infrastructure (roads, buildings) using OpenStreetMap
+2. Classifies ground cover from true NDVI, separating existing tree canopy (1 m canopy-height model, texture fallback) from lawn
+3. Places sites by clearance (distance transform) so every point sits inside open plantable ground
+4. Filters infrastructure (roads, buildings, parking, hard-surface leisure) using OpenStreetMap
 5. Provides tree species recommendations via a Claude-powered AI agent
 6. Serves results through a Next.js frontend with Mapbox GL
 
@@ -39,7 +39,9 @@ docker-compose --profile tools up -d  # pgAdmin at :5050, Redis Commander at :80
 ```bash
 # CV Pipeline
 python test_gee.py                # Test GEE connection
-python planting_site_detector.py  # Full analysis pipeline
+python planting_site_detector.py  # Full analysis for the default address
+python scripts/cv_debug.py "<address>"   # 4-panel debug PNG + timings (analysis_data/debug/)
+python scripts/refresh_osm_cache.py      # Build cache/osm_ocf.gpkg (needed for fast OSM; run monthly)
 
 # API Server
 uvicorn api.main:app --reload     # Start FastAPI at :8000
@@ -81,25 +83,23 @@ mypy agent/ api/                  # Type checking
 ## Architecture
 
 ```
-Address → [data_pipeline.py] → GEE (NAIP/NDVI/Slope)
+coords ─┬─ [data_pipeline.py] GEE: ONE computePixels → float R,G,B,N + 3DEP slope + canopy height (UTM, 0.6 m)
+        └─ [osm_filter.py] local GeoPackage bbox read (capped live Overpass fallback)   [parallel]
                 ↓
-        [download_imagery.py] → Local images
+        [cv/site_analysis.py] classify_land_cover → plantable mask → find_planting_sites
                 ↓
-        [test_deepforest.py] → Tree detection
+        [planting_site_detector.py] orchestration → api/routes/cv_routes.py (async job) → PostgreSQL
                 ↓
-        [osm_filter.py] → Infrastructure mask
-                ↓
-        [planting_site_detector.py] → Suitability scores
-                ↓
-        PostgreSQL → [agent/] → Claude API → FastAPI → Next.js frontend
+        [agent/] → Claude API → FastAPI → Next.js frontend
 ```
 
-### CV Pipeline (root level)
-- `data_pipeline.py` - `TreeDataPipeline`: GEE integration, NDVI calculation
-- `download_imagery.py` - `ImageryDownloader`: Local image downloads
-- `test_deepforest.py` - `DeepForestDetector`: Tree detection with bounding boxes
-- `osm_filter.py` - `OSMFilter`: Infrastructure exclusion masks
-- `planting_site_detector.py` - `PlantingSiteDetector`: Orchestrates full pipeline
+### CV Pipeline
+- `cv/site_analysis.py` - Pure numpy/scipy, no network: `Grid` (UTM grid ↔ lat/lon), `classify_land_cover`, `find_planting_sites`. All thresholds and score weights are named constants at the top; bump `CV_VERSION` when changing them (it is part of the 24 h Redis result-cache key)
+- `data_pipeline.py` - `TreeDataPipeline`: GEE init/fetch. NDVI is computed locally on raw values (never from PNG thumbnails)
+- `osm_filter.py` - `OSMFilter`: reads `cache/osm_ocf.gpkg`; live Overpass is a 10 s single-query fallback, and analysis continues NDVI-only (`osm_available: false`) if it fails. Public Overpass routinely takes 60-90 s per query, so never put it on the request path
+- `planting_site_detector.py` - `PlantingSiteDetector`: runs GEE ‖ OSM, then analysis; logs per-stage timings
+- `download_imagery.py` - debug PNG writer only (RGB / NDVI / land cover)
+- `test_deepforest.py` - legacy, not used by the pipeline
 
 ### AI Agent (`agent/`)
 - `agent.py` - `SmartCanopyAgent`: Claude API integration, tool orchestration
@@ -145,17 +145,19 @@ Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 
 | Parameter | Default | Location |
 |-----------|---------|----------|
-| NDVI range | 0.15-0.65 | `planting_site_detector.py:find_planting_sites()` |
-| Slope max | 15° | `planting_site_detector.py:find_planting_sites()` |
-| DeepForest confidence | 0.3 | `test_deepforest.py:predict_trees()` |
-| Infrastructure buffer | 3m | `osm_filter.py` |
-| Analysis buffer | 100m | `buffer_m` parameter |
-| Image size | 512x512 | `get_image_url()` |
+| Impervious / vegetation NDVI | <0.10 / ≥0.20 (true NDVI, no upper cap) | `cv/site_analysis.py` |
+| Existing canopy | CHM ≥2.5 m (texture fallback), +2 m buffer | `cv/site_analysis.py` |
+| Min clearance / spacing | 0.9 m / 6 m, max 8 sites | `cv/site_analysis.py` |
+| Slope max | 15° (3DEP 10 m) | `cv/site_analysis.py` |
+| OSM buffers | buildings 3 m, roads per-class half width, parking/leisure 1 m | `osm_filter.py` |
+| Analysis buffer | 30 m (API/frontend default) | `buffer_m` |
+| Grid | 0.6 m UTM, buffer + 10 m margin | `data_pipeline.py` |
+| Job timeout | 60 s backend, 90 s frontend poll | `cv_routes.py`, `frontend/src/lib/api/cv.ts` |
 
 ## Important Notes
 
-- **Coordinate Systems**: WGS84 (EPSG:4326) for I/O, Web Mercator (EPSG:3857) for OSM buffering
+- **Coordinate Systems**: WGS84 (EPSG:4326) for I/O; analysis grid and OSM buffering in UTM (EPSG:32610 for the Bay Area)
 - **GEE Rate Limits**: `cache/` directory stores API responses to avoid repeated requests
-- **DeepForest**: Downloads weights on first run via `model.use_release()`
+- **CV tests**: `pytest tests/test_site_analysis.py` runs on synthetic scenes; real-imagery tuning is done by eye with `scripts/cv_debug.py`
 - **All GEE scripts** call `ee.Initialize(project='urban-tree-ai')` - auth required first
 - **Tool pattern**: All agent tools inherit from `BaseTool` and register via `ToolRegistry`; use factory functions in `tools/factory.py` to instantiate

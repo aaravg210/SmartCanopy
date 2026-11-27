@@ -43,6 +43,10 @@ export interface PlantingSiteResponse {
   suitability_score: number
   has_nearby_roads: boolean
   has_nearby_buildings: boolean
+  // CV v2+: room available for the mature canopy at this spot
+  max_canopy_diameter_ft?: number
+  size_class?: 'small' | 'medium' | 'large'
+  surface?: 'vegetation' | 'bare_soil'
 }
 
 export interface ExistingTreeResponse {

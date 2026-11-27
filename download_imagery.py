@@ -1,112 +1,74 @@
 """
-Download imagery from Google Earth Engine for local processing
+Debug imagery writer.
+
+The analysis no longer downloads PNG thumbnails (it fetches raw float bands via
+computePixels in data_pipeline.py). This module only writes optional debug
+images after analysis: true-colour RGB, NDVI and a land-cover map with the
+chosen sites.
 """
 
-import ee
-import requests
-from PIL import Image
-from io import BytesIO
 import os
-from data_pipeline import TreeDataPipeline
+from typing import Dict, List
 
-class ImageryDownloader:
-    """Downloads GEE imagery to local files"""
-    
-    def __init__(self):
-        """Initialize"""
-        self.pipeline = TreeDataPipeline()
-    
-    def download_image_from_url(self, url: str, save_path: str):
-        """
-        Download image from GEE URL
-        
-        Args:
-            url: Image URL from getThumbURL()
-            save_path: Where to save (e.g., 'output.png')
-        """
-        print(f"Downloading image to {save_path}...")
-        
-        try:
-            response = requests.get(url, timeout=30)
-            response.raise_for_status()
-            
-            img = Image.open(BytesIO(response.content))
-            img.save(save_path)
-            print(f"✓ Saved to {save_path}")
-            
-            return img
-            
-        except Exception as e:
-            print(f"✗ Download failed: {e}")
-            return None
-    
-    def download_for_address(self, address: str, output_dir: str = "data",
-                             buffer_m: int = 100, coords=None):
-        """
-        Download all imagery for an address.
+import numpy as np
+from PIL import Image, ImageDraw
 
-        Args:
-            address: Street address (for file naming and display)
-            output_dir: Directory to save images
-            buffer_m: Analysis radius in meters
-            coords: Optional (lat, lon) tuple. When provided, skips Nominatim geocoding.
+from cv.site_analysis import Classification, LandCover
 
-        Returns:
-            Dictionary with paths to downloaded files, or None on failure
-        """
-        os.makedirs(output_dir, exist_ok=True)
-
-        result = self.pipeline.analyze_location(address, buffer_m=buffer_m, coords=coords)
+# RGB colours for each land-cover class
+CLASS_COLORS = {
+    LandCover.NODATA: (0, 0, 0),
+    LandCover.WATER: (40, 90, 200),
+    LandCover.IMPERVIOUS: (150, 150, 150),
+    LandCover.SHADOW: (60, 60, 80),
+    LandCover.BARE: (205, 170, 110),
+    LandCover.VEGETATION: (140, 210, 90),
+    LandCover.CANOPY: (20, 100, 30),
+    LandCover.INFRASTRUCTURE: (200, 60, 60),
+}
 
 
-        if not result:
-            return None
-        
-        # Clean address for filename
-        clean_address = address.replace(',', '').replace(' ', '_').replace('/', '_')[:50]
-        
-        # Download RGB image
-        rgb_path = os.path.join(output_dir, f"{clean_address}_rgb.png")
-        rgb_img = self.download_image_from_url(result['urls']['rgb'], rgb_path)
-        
-        # Download NDVI image
-        ndvi_path = os.path.join(output_dir, f"{clean_address}_ndvi.png")
-        ndvi_img = self.download_image_from_url(result['urls']['ndvi'], ndvi_path)
-        
-        # Slope URL was generated in parallel with RGB+NDVI in data_pipeline.py
-        slope_path = os.path.join(output_dir, f"{clean_address}_slope.png")
-        slope_img = self.download_image_from_url(result['urls']['slope'], slope_path)
-        print(f"\n✓ All images downloaded to address  {clean_address}/")
-        print(f"\n✓ All images downloaded to {output_dir}/")
-        
-        return {
-            'rgb_path': rgb_path,
-            'ndvi_path': ndvi_path,
-            'slope_path': slope_path,
-            'rgb_image': rgb_img,
-            'ndvi_image': ndvi_img,
-            'slope_image': slope_img,
-            'coordinates': result['coordinates'],
-            'address': address
-        }
+def rgb_image(bands: Dict[str, np.ndarray]) -> Image.Image:
+    rgb = np.dstack([bands["R"], bands["G"], bands["B"]])
+    return Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8))
 
 
-if __name__ == "__main__":
-    downloader = ImageryDownloader()
-    
-    # Test address - CHANGE THIS TO YOUR ADDRESS!
-    test_address = "2214 Chisin St, San Jose, CA"
-    
-    print(f"\nDownloading imagery for: {test_address}\n")
-    result = downloader.download_for_address(test_address, output_dir="test_data")
-    
-    if result:
-        print("\n✓ SUCCESS!")
-        print("\nFiles saved:")
-        print(f"  - RGB: {result['rgb_path']}")
-        print(f"  - NDVI: {result['ndvi_path']}")
-        print(f"  - Slope: {result['slope_path']}")
-        print("\nYou can now open these images!")
-        print("Next: Install DeepForest for tree detection")
-    else:
-        print("\n✗ FAILED")
+def ndvi_image(ndvi: np.ndarray) -> Image.Image:
+    """NDVI -0.2..0.8 mapped to a brown→green ramp."""
+    t = np.clip((np.nan_to_num(ndvi, nan=-0.2) + 0.2) / 1.0, 0, 1)
+    r = (160 * (1 - t) + 20 * t).astype(np.uint8)
+    g = (120 * (1 - t) + 180 * t).astype(np.uint8)
+    b = (80 * (1 - t) + 30 * t).astype(np.uint8)
+    return Image.fromarray(np.dstack([r, g, b]))
+
+
+def class_image(cls: Classification, sites: List[dict]) -> Image.Image:
+    out = np.zeros((*cls.classes.shape, 3), dtype=np.uint8)
+    for k, color in CLASS_COLORS.items():
+        out[cls.classes == k] = color
+    # Plantable ground highlighted in bright yellow-green
+    out[cls.plantable] = (190, 240, 60)
+    img = Image.fromarray(out)
+    draw = ImageDraw.Draw(img)
+    for i, s in enumerate(sites, 1):
+        x, y = s["location"]
+        r = max(2, int(s["max_canopy_diameter_m"] / 2 / cls.pixel_m))
+        draw.ellipse([x - r, y - r, x + r, y + r], outline=(255, 0, 255), width=1)
+        draw.ellipse([x - 2, y - 2, x + 2, y + 2], fill=(255, 0, 255))
+        draw.text((x + 3, y - 10), str(i), fill=(255, 255, 255))
+    return img
+
+
+def save_debug_images(address: str, bands: Dict[str, np.ndarray], cls: Classification,
+                      sites: List[dict], output_dir: str = "analysis_data") -> Dict[str, str]:
+    os.makedirs(output_dir, exist_ok=True)
+    stem = address.replace(",", "").replace(" ", "_").replace("/", "_")[:50]
+    paths = {
+        "rgb_path": os.path.join(output_dir, f"{stem}_rgb.png"),
+        "ndvi_path": os.path.join(output_dir, f"{stem}_ndvi.png"),
+        "landcover_path": os.path.join(output_dir, f"{stem}_landcover.png"),
+    }
+    rgb_image(bands).save(paths["rgb_path"])
+    ndvi_image(cls.ndvi).save(paths["ndvi_path"])
+    class_image(cls, sites).save(paths["landcover_path"])
+    return paths
