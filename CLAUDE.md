@@ -41,7 +41,7 @@ docker-compose --profile tools up -d  # pgAdmin at :5050, Redis Commander at :80
 python test_gee.py                # Test GEE connection
 python planting_site_detector.py  # Full analysis for the default address
 python scripts/cv_debug.py "<address>"   # 4-panel debug PNG + timings (analysis_data/debug/)
-python scripts/refresh_osm_cache.py      # Build cache/osm_ocf.gpkg (needed for fast OSM; run monthly)
+python scripts/refresh_osm_cache.py      # Build cache/osm_ocf.gpkg from Geofabrik extract (needs ogr2ogr; run monthly)
 
 # API Server
 uvicorn api.main:app --reload     # Start FastAPI at :8000
