@@ -181,6 +181,17 @@ def _slope_category(v: float) -> str:
     return "steep"
 
 
+def _finite(v, default: float, lo: float, hi: float) -> float:
+    """Clamp to [lo, hi]; NaN/inf become default (the DB has CHECK constraints)."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    if v != v or v in (float("inf"), float("-inf")):
+        return default
+    return min(max(v, lo), hi)
+
+
 def _analysis_cache_key(request: AnalysisRequest) -> str:
     # Includes the algorithm version so results from an older pipeline are never served.
     return (f"analysis:v{CV_VERSION}:{request.latitude:.5f}:{request.longitude:.5f}"
@@ -242,8 +253,8 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
 
         for site_data in result["planting_sites"]:
             site_id = str(uuid.uuid4())
-            avg_ndvi = site_data["avg_ndvi"]
-            avg_slope = site_data["avg_slope"]
+            avg_ndvi = _finite(site_data["avg_ndvi"], 0.0, lo=-1.0, hi=1.0)
+            avg_slope = _finite(site_data["avg_slope"], 0.0, lo=0.0, hi=90.0)
             area_sq_ft = int(site_data["area_m2"] * SQ_FT_PER_M2)
             d_road = site_data.get("distance_to_road_m")
             d_bldg = site_data.get("distance_to_building_m")
@@ -297,9 +308,13 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
             })
 
         if site_records:
-            async with db_manager.get_session() as session:
-                session.add_all(site_records)
-                await session.commit()
+            try:
+                async with db_manager.get_session() as session:
+                    session.add_all(site_records)
+                    await session.commit()
+            except Exception as e:
+                # Still return results to the user; the sites just aren't persisted.
+                logger.error(f"[job {job_id}] could not save sites to database: {e}", exc_info=True)
 
         final = {
             "analysis_id": analysis_id,

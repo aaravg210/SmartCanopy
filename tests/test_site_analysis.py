@@ -226,3 +226,14 @@ def test_grid_roundtrip():
     assert lon == pytest.approx(LON, abs=1e-7)
     # Centre of the address lands near the middle of the grid
     assert abs(r - grid.height / 2) < 2 and abs(c - grid.width / 2) < 2
+
+
+def test_invalid_slope_values_do_not_break_scoring():
+    grid, bands = make_scene(base=LAWN)
+    slope = np.full(grid.shape, -np.inf)
+    slope[:10] = np.nan
+    _, sites = run(grid, bands, slope=slope)
+    assert sites
+    for s in sites:
+        assert math.isfinite(s["avg_slope"])
+        assert math.isfinite(s["suitability_score"])

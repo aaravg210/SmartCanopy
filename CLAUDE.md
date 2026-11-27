@@ -148,7 +148,7 @@ Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 | Impervious / vegetation NDVI | <0.10 / ≥0.20 (true NDVI, no upper cap) | `cv/site_analysis.py` |
 | Existing canopy | CHM ≥2.5 m (texture fallback), +2 m buffer | `cv/site_analysis.py` |
 | Min clearance / spacing | 0.9 m / 6 m, max 8 sites | `cv/site_analysis.py` |
-| Slope max | 15° (3DEP 10 m) | `cv/site_analysis.py` |
+| Slope max | 15° (3DEP 10 m collection, slope computed at 10 m) | `cv/site_analysis.py` |
 | OSM buffers | buildings 3 m, roads per-class half width, parking/leisure 1 m | `osm_filter.py` |
 | Analysis buffer | 30 m (API/frontend default) | `buffer_m` |
 | Grid | 0.6 m UTM, buffer + 10 m margin | `data_pipeline.py` |

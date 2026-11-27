@@ -357,7 +357,7 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
     clearance = clearance_map(cls.plantable, p)
     candidates = cls.plantable & (clearance >= MIN_CLEARANCE_M) & (dist_center_m <= buffer_m)
     if slope is not None:
-        candidates &= np.nan_to_num(slope, nan=0.0) < SLOPE_MAX_DEG
+        candidates &= np.nan_to_num(slope, nan=0.0, posinf=0.0, neginf=0.0) < SLOPE_MAX_DEG
     if not candidates.any():
         return []
 
@@ -381,7 +381,7 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
     else:
         building_s = np.interp(np.minimum(dist_building, 1e6), BUILDING_SCORE_X, BUILDING_SCORE_Y)
     slope_s = (np.ones(shape) if slope is None
-               else np.clip(1 - np.nan_to_num(slope, nan=0.0) / SLOPE_MAX_DEG, 0, 1))
+               else np.clip(1 - np.nan_to_num(slope, nan=0.0, posinf=0.0, neginf=0.0) / SLOPE_MAX_DEG, 0, 1))
     proximity_s = 1 - 0.5 * np.clip(dist_center_m / max(buffer_m, 1e-6), 0, 1)
 
     w = SCORE_WEIGHTS
@@ -407,7 +407,7 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
 
     labeled, _ = ndimage.label(cls.plantable)
     comp_sizes = np.bincount(labeled.ravel())
-    slope_arr = None if slope is None else np.nan_to_num(slope, nan=0.0)
+    slope_arr = None if slope is None else np.nan_to_num(slope, nan=0.0, posinf=0.0, neginf=0.0)
 
     sites: List[dict] = []
     for k, (r, c, rad) in enumerate(picked):
@@ -429,6 +429,8 @@ def find_planting_sites(cls: Classification, grid: Grid, center_latlon: Tuple[fl
         avg_ndvi = float(np.nanmean(nd)) if nd.size and np.isfinite(nd).any() else float(ndvi_local[r, c])
         avg_slope = (float(slope_arr[r0:r1, c0:c1][disc].mean())
                      if slope_arr is not None and disc.any() else 0.0)
+        if not math.isfinite(avg_slope):
+            avg_slope = 0.0
 
         area_px = int(comp_sizes[labeled[r, c]])
         lat, lon = grid.pixel_to_latlon(r, c)

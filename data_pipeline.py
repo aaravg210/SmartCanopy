@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 _GEE_PROJECT = os.environ.get('GEE_PROJECT', 'urban-tree-ai')
 
 NAIP_COLLECTION = 'USDA/NAIP/DOQQ'
-DEM_IMAGE = 'USGS/3DEP/10m'
+DEM_COLLECTION = 'USGS/3DEP/10m_collection'
+DEM_SCALE_M = 10
 # Meta / WRI global 1 m canopy height (GEE community catalog). Override or set
 # to an empty string via env to disable; failures fall back to texture detection.
 CANOPY_HEIGHT_COLLECTION = os.environ.get(
@@ -101,8 +102,12 @@ class TreeDataPipeline:
         return mosaic.select(['R', 'G', 'B', 'N']), latest_date.format('YYYY-MM-dd')
 
     @staticmethod
-    def _slope() -> ee.Image:
-        return ee.Terrain.slope(ee.Image(DEM_IMAGE)).rename('slope')
+    def _slope(region: ee.Geometry, crs: str) -> ee.Image:
+        # Compute slope at the DEM's native 10 m on a fixed projection. Computing it
+        # directly in the 0.6 m output grid yields -inf everywhere.
+        dem = (ee.ImageCollection(DEM_COLLECTION).filterBounds(region).mosaic()
+               .reproject(crs=crs, scale=DEM_SCALE_M))
+        return ee.Terrain.slope(dem).rename('slope')
 
     @staticmethod
     def _canopy_height() -> ee.Image:
@@ -135,7 +140,7 @@ class TreeDataPipeline:
         region = ee.Geometry.Point([lon, lat]).buffer(buffer_m + 2 * GRID_MARGIN_M).bounds()
 
         naip, naip_date = self._naip_latest_mosaic(region)
-        base = naip.unmask(0).toFloat().addBands(self._slope().unmask(0).toFloat())
+        base = naip.unmask(0).toFloat().addBands(self._slope(region, grid.crs).unmask(0).toFloat())
 
         t0 = time.time()
         with ThreadPoolExecutor(max_workers=2) as ex:
@@ -152,6 +157,11 @@ class TreeDataPipeline:
             return None
 
         bands = {name: np.asarray(arr[name], dtype=np.float32) for name in arr.dtype.names}
+        slope = bands['slope']
+        bad = ~np.isfinite(slope) | (slope < 0) | (slope > 90)
+        if bad.any():
+            logger.warning(f"Slope band has {bad.mean():.0%} invalid pixels; treating them as unknown")
+            bands['slope'] = np.where(bad, np.nan, slope).astype(np.float32)
         if not has_chm:
             bands.pop('canopy_h', None)
         if not (bands['R'] + bands['N']).any():
