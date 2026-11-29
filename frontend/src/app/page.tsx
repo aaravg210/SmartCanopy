@@ -22,7 +22,7 @@ export default function Home() {
           </h2>
 
           <p className="text-lg text-gray-600 mb-8">
-            Enter your address to discover nearby planting opportunities, learn about local tree species and their environmental benefits — then request a free tree from Our City Forest.
+            Enter your address to discover nearby planting opportunities, learn about local tree species and their environmental benefits — then get your tree from Our City Forest&apos;s Community Nursery.
           </p>
 
           <Link
@@ -63,7 +63,7 @@ export default function Home() {
                 step: '3',
                 icon: '🌳',
                 title: 'Get a tree',
-                desc: "Select a site, choose a species from OCF's approved list, and request a tree.",
+                desc: "Select a site, choose a species, and pick up a tree from OCF's Community Nursery for a tax-deductible donation.",
               },
             ].map(({ step, icon, title, desc }) => (
               <div key={step} className="text-center">

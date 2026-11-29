@@ -6,8 +6,15 @@ import { getPriorityNumber, getPriorityLevel } from '@/types'
 import { fetchSpecies } from '@/lib/api/cv'
 import { useAnalysisStore } from '@/stores/analysisStore'
 
-const OCF_FREE_TREES_URL = 'https://www.ourcityforest.org/free-trees'
-const OCF_GRANT_ZONE_URL = 'https://www.ourcityforest.org'
+// Our City Forest — Community Nursery donation program (no free-tree grants are active)
+const OCF_TREE_PROGRAM_URL = 'https://www.ourcityforest.org/free-trees' // page now describes the donation program
+const OCF_NURSERY_URL = 'https://www.ourcityforest.org/nursery'
+const OCF_NURSERY_SPECIES_URL = 'https://www.ourcityforest.org/nursery-species'
+const OCF_NURSERY_ADDRESS = '1000 Spring Street, San Jose, CA 95110'
+const OCF_NURSERY_MAP_URL =
+  'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(`Our City Forest Community Nursery, ${OCF_NURSERY_ADDRESS}`)
+const OCF_STREET_TREES_EMAIL = 'streettrees@ourcityforest.org'
+const OCF_NURSERY_EMAIL = 'treenursery@ourcityforest.org'
 
 type Tab = 'species' | 'benefits' | 'get-tree'
 
@@ -181,6 +188,7 @@ export default function SiteDetailPanel({ site, analysisAddress }: SiteDetailPan
         )}
         {activeTab === 'get-tree' && (
           <GetTreeTab
+            speciesName={selectedSpecies?.common_name}
             diyOpen={diyOpen}
             onToggleDiy={() => setDiyOpen((v) => !v)}
           />
@@ -297,13 +305,13 @@ function SpeciesCard({ species: sp, selected, bestPick, onSelect }: { species: S
       </div>
 
       <a
-        href={OCF_FREE_TREES_URL}
+        href={OCF_NURSERY_SPECIES_URL}
         target="_blank"
         rel="noopener noreferrer"
         onClick={(e) => e.stopPropagation()}
         className="block w-full text-center py-2 rounded-md bg-green-600 hover:bg-green-700 text-white text-xs font-medium transition-colors"
       >
-        Check if you can get this tree from Our City Forest →
+        Check availability at OCF&apos;s Community Nursery →
       </a>
     </div>
   )
@@ -447,40 +455,90 @@ function BenefitCard({
 // Tab 3: Get Your Tree
 // ---------------------------------------------------------------------------
 
-function GetTreeTab({ diyOpen, onToggleDiy }: { diyOpen: boolean; onToggleDiy: () => void }) {
+function GetTreeTab({
+  speciesName,
+  diyOpen,
+  onToggleDiy,
+}: {
+  speciesName?: string
+  diyOpen: boolean
+  onToggleDiy: () => void
+}) {
   return (
     <div className="p-5 space-y-5">
-      {/* Grant zone check — first step before requesting */}
-      <div className="rounded-lg bg-amber-50 border border-amber-200 p-4">
-        <p className="font-medium text-amber-800 text-sm mb-1">Are you in the grant zone?</p>
-        <p className="text-amber-700 text-xs mb-2">
-          OCF&apos;s planting service is available to addresses in their VTA-supported grant zone. Check the map on their website before requesting.
-        </p>
-        <a
-          href={OCF_FREE_TREES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-xs text-amber-700 underline font-medium"
-        >
-          Check your eligibility on OCF&apos;s website →
-        </a>
-      </div>
-
-      {/* Primary CTA */}
+      {/* Primary CTA — donation program at the Community Nursery */}
       <div className="rounded-xl bg-green-600 text-white p-5 text-center">
         <div className="text-3xl mb-2">🌳</div>
-        <h3 className="font-semibold text-lg mb-1">Our City Forest could potentially plant it for you</h3>
-        <p className="text-green-100 text-sm mb-4">
-          If you&apos;re in the grant zone, OCF may be able to plant a tree at your chosen site — visit their website to learn more and request.
+        <h3 className="font-semibold text-lg mb-1">Get a tree from Our City Forest</h3>
+        <p className="text-green-50 text-sm mb-1">
+          Take home a 15-gallon tree from OCF&apos;s Community Nursery for a{' '}
+          <span className="font-semibold text-white">tax-deductible donation of $150–$200</span>.
+        </p>
+        <p className="text-green-100 text-xs mb-4">
+          Your donation also helps OCF plant trees in underserved neighborhoods across Silicon Valley.
         </p>
         <a
-          href={OCF_FREE_TREES_URL}
+          href={OCF_TREE_PROGRAM_URL}
           target="_blank"
           rel="noopener noreferrer"
           className="block w-full py-3 rounded-lg bg-white text-green-700 font-semibold text-sm hover:bg-green-50 transition-colors"
         >
-          Request Tree Planting on OCF&apos;s Website →
+          Learn About the Tree Donation Program →
         </a>
+      </div>
+
+      {/* Visit the nursery */}
+      <div className="rounded-lg border border-gray-200 p-4">
+        <p className="font-semibold text-gray-900 text-sm mb-2">📍 Visit the Community Nursery</p>
+        <a
+          href={OCF_NURSERY_MAP_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sm text-green-700 hover:underline font-medium"
+        >
+          {OCF_NURSERY_ADDRESS}
+        </a>
+        <ul className="mt-2 text-sm text-gray-700 space-y-0.5">
+          <li>Thursdays &amp; Fridays: 9am–12pm</li>
+          <li>Saturdays: 9am–2pm</li>
+        </ul>
+        <p className="mt-3 text-xs text-gray-600">
+          {speciesName ? (
+            <>
+              Ask the nursery team about a <span className="font-semibold text-gray-800">{speciesName}</span>, or let
+              them match you with a tree that fits your space.
+            </>
+          ) : (
+            <>The nursery team can help match you with a tree that fits your space.</>
+          )}
+        </p>
+        <a
+          href={OCF_NURSERY_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block mt-2 text-xs text-green-700 underline font-medium"
+        >
+          Nursery details &amp; current hours →
+        </a>
+      </div>
+
+      {/* Questions */}
+      <div className="rounded-lg bg-gray-50 border border-gray-200 p-4">
+        <p className="font-semibold text-gray-900 text-sm mb-2">Have questions?</p>
+        <div className="space-y-2 text-xs text-gray-700">
+          <p>
+            Tree planting &amp; delivery:{' '}
+            <a href={`mailto:${OCF_STREET_TREES_EMAIL}`} className="text-green-700 underline font-medium">
+              {OCF_STREET_TREES_EMAIL}
+            </a>
+          </p>
+          <p>
+            Nursery inventory:{' '}
+            <a href={`mailto:${OCF_NURSERY_EMAIL}`} className="text-green-700 underline font-medium">
+              {OCF_NURSERY_EMAIL}
+            </a>
+          </p>
+        </div>
       </div>
 
       {/* DIY collapsible */}
@@ -520,7 +578,8 @@ function GetTreeTab({ diyOpen, onToggleDiy }: { diyOpen: boolean; onToggleDiy: (
 
       <p className="text-sm text-gray-700 text-center">
         SmartCanopy is an independent tool supporting urban forestry in the Bay Area.
-        Species availability is subject to change — visit Our City Forest to confirm.
+        Donation amounts, hours, and species availability are set by Our City Forest and may change — check
+        their website before visiting.
       </p>
     </div>
   )
