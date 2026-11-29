@@ -148,32 +148,6 @@ async def sample_planting_site(db_manager: DatabaseManager) -> Dict[str, Any]:
 
 
 @pytest.fixture
-def mock_anthropic_response():
-    """
-    Mock response from Anthropic Claude API.
-    """
-    class MockMessage:
-        def __init__(self, content, stop_reason="end_turn"):
-            self.content = content
-            self.stop_reason = stop_reason
-            self.model = "claude-opus-4-5-20251101"
-            self.usage = type('obj', (object,), {
-                'input_tokens': 100,
-                'output_tokens': 50
-            })()
-
-    class MockTextBlock:
-        def __init__(self, text):
-            self.type = "text"
-            self.text = text
-
-    return {
-        "MockMessage": MockMessage,
-        "MockTextBlock": MockTextBlock
-    }
-
-
-@pytest.fixture
 def mock_hardiness_zone_api(monkeypatch):
     """
     Mock the hardiness zone API to avoid external calls during tests.

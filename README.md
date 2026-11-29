@@ -5,34 +5,28 @@ An intelligent system that identifies optimal locations for planting trees in ur
 ## Overview
 
 SmartCanopy combines:
-- **Computer Vision**: DeepForest tree detection + satellite imagery analysis (NAIP, NDVI, slope)
+- **Computer Vision**: satellite imagery analysis (NAIP true NDVI, 1 m canopy height, 3DEP slope)
 - **Geospatial Analysis**: OpenStreetMap integration for infrastructure filtering
-- **AI Agent**: Claude-powered conversational assistant for tree recommendations
+- **Site guidance**: recommended species, environmental benefits, and how to get a tree from Our City Forest's Community Nursery
 
 ## Features
 
 ### CV Model
 - Fetch satellite imagery from Google Earth Engine
-- Detect existing trees using DeepForest
+- Separate existing tree canopy from lawn using a 1 m canopy-height model
 - Calculate NDVI (vegetation health) and slope (terrain)
 - Filter out unsuitable areas (roads, buildings, parking)
 - Generate planting site recommendations with suitability scores
 
-### AI Agent
-1. **Tree Species Recommendations** - Based on climate, space, soil, and user preferences
-2. **Pricing Estimates** - Cost calculator for trees and planting
-3. **Environmental Benefits** - CO2 sequestration, stormwater, air quality calculations
-4. **Hazard Checking** - Safety clearances for utilities, buildings, roads
-5. **Photo Analysis** - Analyze user-uploaded site photos with Claude Vision
-6. **Maintenance Guidance** - Watering schedules, pruning instructions
-7. **Planting Instructions** - Step-by-step guides customized to species and site
+### Site Tabs
+1. **Recommended Species** - Species ranked by fit for the site's available space
+2. **Environmental Benefits** - CO2 sequestration, stormwater, and air quality projections
+3. **Get Your Tree** - Our City Forest Community Nursery (tax-deductible donation program), visit info, and planting steps
 
 ## Architecture
 
 ```
-CV Model → PostgreSQL Database → AI Agent → FastAPI Backend → Web UI
-                                     ↓
-                            Claude API + Tool System
+CV Model → PostgreSQL Database → FastAPI Backend → Next.js Web UI
 ```
 
 ## Getting Started
@@ -43,7 +37,6 @@ CV Model → PostgreSQL Database → AI Agent → FastAPI Backend → Web UI
 - PostgreSQL 16
 - Redis 7
 - Google Earth Engine account (authenticated)
-- Anthropic API key (for Claude)
 
 ### 1. Environment Setup
 
@@ -116,9 +109,6 @@ This will populate the database with 5 sample tree species. To add more species,
 Edit `.env` file:
 
 ```bash
-# Required
-ANTHROPIC_API_KEY=sk-ant-your-key-here
-
 # Optional (for hardiness zone lookups)
 USDA_HARDINESS_API_KEY=your-key-here
 
@@ -161,19 +151,14 @@ uvicorn api.main:app --reload
 
 ```
 urban-tree-ai/
-├── agent/                      # AI Agent system
-│   ├── agent.py               # Core agent with Claude integration
+├── agent/                      # Shared backend package (historical name)
 │   ├── config.py              # Configuration management
-│   ├── tools/                 # 7 specialized tools
-│   │   ├── base_tool.py       # Base tool framework
-│   │   ├── species_recommender.py
-│   │   ├── pricing_calculator.py
-│   │   └── ...
-│   ├── services/              # Data services
-│   │   ├── plant_database.py  # SQLAlchemy models
-│   │   ├── cache_service.py   # Redis caching
-│   │   └── ...
-│   └── prompts/               # Agent prompts
+│   └── services/              # Data services
+│       ├── plant_database.py  # SQLAlchemy models
+│       ├── cache_service.py   # Redis caching
+│       └── ...
+│
+├── cv/                        # Land-cover classification + site placement
 │
 ├── api/                       # FastAPI backend
 │   ├── main.py               # API application
@@ -302,6 +287,5 @@ This is an academic/research project. For questions or contributions, please ope
 
 - **DeepForest**: Tree detection model
 - **Google Earth Engine**: Satellite imagery
-- **Anthropic Claude**: AI agent capabilities
 - **i-Tree**: Environmental benefits data
 - **USDA**: Plant species and hardiness zone data

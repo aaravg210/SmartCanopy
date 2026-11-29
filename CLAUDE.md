@@ -4,13 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SmartCanopy is an AI-powered urban tree planting system that:
+SmartCanopy is an urban tree planting tool for the Our City Forest (OCF) service area that:
 1. Identifies optimal planting locations using satellite imagery (NAIP from Google Earth Engine)
 2. Classifies ground cover from true NDVI, separating existing tree canopy (1 m canopy-height model, texture fallback) from lawn
 3. Places sites by clearance (distance transform) so every point sits inside open plantable ground
 4. Filters infrastructure (roads, buildings, parking, hard-surface leisure) using OpenStreetMap
-5. Provides tree species recommendations via a Claude-powered AI agent
-6. Serves results through a Next.js frontend with Mapbox GL
+5. Serves results through a Next.js frontend with Mapbox GL. Each site has three tabs: Recommended Species, Environmental Benefits, and Get Your Tree (OCF Community Nursery donation program)
+
+There is deliberately **no AI chat assistant and no LLM API usage** in the product. A Claude-powered agent existed earlier and was removed; the three site tabs replace it. Do not reintroduce it. OCF currently has **no free-tree/grant program**, so don't describe trees as free or mention grant zones, and don't hard-code donation amounts.
 
 ## Environment Setup
 
@@ -23,10 +24,10 @@ cp .env.example .env        # Configure API keys
 ```
 
 ### Required Environment Variables
-- `ANTHROPIC_API_KEY` - Required for AI agent
 - `DATABASE_URL` - PostgreSQL (default: `postgresql+asyncpg://smartcanopy:password@localhost:5432/smartcanopy`)
 - `REDIS_URL` - Redis cache (default: `redis://localhost:6379/0`)
-- `CLAUDE_MODEL` - Claude model ID (default: `claude-opus-4-5-20251101`)
+- `GEE_PROJECT` / `GOOGLE_APPLICATION_CREDENTIALS_JSON` - Earth Engine (service-account JSON in production)
+- `OSM_CACHE_DIR` - where `osm_ocf.gpkg` lives (default `cache/`)
 
 ### Optional Management UIs
 ```bash
@@ -46,10 +47,6 @@ python scripts/refresh_osm_cache.py      # Build cache/osm_ocf.gpkg from Geofabr
 # API Server
 uvicorn api.main:app --reload     # Start FastAPI at :8000
 
-# Interactive Testing
-python scripts/chat_with_agent.py # Chat with AI agent
-python scripts/test_agent.py      # Test agent tools
-
 # Database
 python scripts/seed_plants.py     # Seed plant species data
 ```
@@ -59,7 +56,7 @@ python scripts/seed_plants.py     # Seed plant species data
 cd frontend
 npm run dev                       # Start dev server
 npm run build                     # Production build
-npm run lint                      # ESLint
+# (no ESLint config is set up; `npx tsc --noEmit` is the type check)
 ```
 
 ### Tests
@@ -67,9 +64,8 @@ npm run lint                      # ESLint
 pytest                            # Run all tests
 pytest -m unit                    # Unit tests only
 pytest -m integration             # Integration tests
-pytest -m "not requires_api_key"  # Skip tests needing API keys
-pytest tests/tools/               # Test specific tool directory
-pytest tests/test_agent.py::TestClassName::test_name  # Single test
+pytest tests/test_site_analysis.py                     # CV unit tests (synthetic, no network)
+pytest tests/test_site_analysis.py::test_spacing_respected  # Single test
 pytest --cov=agent --cov=api      # With coverage
 ```
 
@@ -90,7 +86,7 @@ coords ─┬─ [data_pipeline.py] GEE: ONE computePixels → float R,G,B,N + 3
                 ↓
         [planting_site_detector.py] orchestration → api/routes/cv_routes.py (async job) → PostgreSQL
                 ↓
-        [agent/] → Claude API → FastAPI → Next.js frontend
+        FastAPI (Oracle VM, Docker) ← Next.js on Vercel (route handlers proxy /api/*)
 ```
 
 ### CV Pipeline
@@ -101,31 +97,28 @@ coords ─┬─ [data_pipeline.py] GEE: ONE computePixels → float R,G,B,N + 3
 - `download_imagery.py` - debug PNG writer only (RGB / NDVI / land cover)
 - `test_deepforest.py` - legacy, not used by the pipeline
 
-### AI Agent (`agent/`)
-- `agent.py` - `SmartCanopyAgent`: Claude API integration, tool orchestration
+### Shared backend package (`agent/` — historical name, no AI code)
 - `config.py` - Pydantic settings from environment
-- `tools/` - 7 tools inheriting from `BaseTool`: `species_recommender`, `pricing_calculator`, `environmental_calculator`, `hazard_checker`, `photo_analyzer`, `maintenance_guide`, `planting_instructions`
-- `tools/factory.py` - `create_all_tools()`, `create_database_tools()`, `create_standalone_tools()` for tool instantiation
-- `tools/base_tool.py` - `BaseTool` base class, `ToolRegistry` for registration
 - `utils/geo_utils.py` - Shared geographic utility functions
 - `services/plant_database.py` - SQLAlchemy models (`PlantSpecies`, `PlantingSite`, etc.); uses cross-database-compatible `GUID`/`JSONType` wrappers so tests run on SQLite while production uses PostgreSQL JSONB/UUID
 - `services/cache_service.py` - Redis caching with TTL
 - `services/hardiness_zone_api.py` - USDA hardiness zone lookups
 - `services/itree_integration.py` - iTree Tools API integration for species data
-- `services/site_data_loader.py` - Loads site data for agent context
+- `services/site_data_loader.py` - Loads site data for `site_routes`
 
 ### API (`api/`)
 - `main.py` - FastAPI app with async context managers
-- `routes/` - Endpoints for agent, species, sites, CV operations
+- `routes/` - Endpoints for species, sites, CV operations
 - `schemas/` - Pydantic request/response schemas
 
 ### Frontend (`frontend/`)
 - Next.js 14 app with TypeScript, Tailwind CSS, Mapbox GL
 - State management via Zustand (`src/stores/`)
-- Components in `src/components/`, hooks in `src/hooks/`
+- Components in `src/components/`; the site tabs live in `src/components/panels/SiteDetailPanel.tsx` (OCF nursery address/hours/emails are constants at its top)
+- The backend IP is hard-coded in `next.config.js` and the route handlers under `src/app/api/`
 
 ### Database Schema
-Core tables in `database/schema.sql`: `plant_species`, `planting_sites`, `analyses`, `conversations`
+Core tables in `database/schema.sql`: `plant_species`, `planting_sites`. (`conversations`, `recommendations`, `tool_executions` are unused leftovers from the removed chat agent.)
 
 ## Testing
 
@@ -137,7 +130,6 @@ Fixtures in `tests/conftest.py` provide:
 - `db_manager` - In-memory SQLite for tests
 - `cache_service` - Isolated Redis DB 15
 - `sample_species`, `sample_planting_site` - Test data
-- `mock_anthropic_response` - Mock Claude API
 
 Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 
@@ -160,4 +152,4 @@ Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 - **GEE Rate Limits**: `cache/` directory stores API responses to avoid repeated requests
 - **CV tests**: `pytest tests/test_site_analysis.py` runs on synthetic scenes; real-imagery tuning is done by eye with `scripts/cv_debug.py`
 - **All GEE scripts** call `ee.Initialize(project='urban-tree-ai')` - auth required first
-- **Tool pattern**: All agent tools inherit from `BaseTool` and register via `ToolRegistry`; use factory functions in `tools/factory.py` to instantiate
+- **Deploy**: backend is the `smartcanopy` Docker container on the Oracle VM (`--env-file .env`, `cache/` mounted); frontend auto-deploys from `main` on Vercel

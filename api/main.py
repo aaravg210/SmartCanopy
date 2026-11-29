@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from agent.config import settings
-from api.routes import agent_routes, species_routes, site_routes, cv_routes
+from api.routes import species_routes, site_routes, cv_routes
 
 # Setup logging
 logging.basicConfig(
@@ -115,7 +115,6 @@ async def root():
 
 
 # Include routers
-app.include_router(agent_routes.router, prefix="/api/agent", tags=["Agent"])
 app.include_router(species_routes.router, prefix="/api/species", tags=["Species"])
 app.include_router(site_routes.router, prefix="/api/sites", tags=["Sites"])
 app.include_router(cv_routes.router, prefix="/api/cv", tags=["Computer Vision"])

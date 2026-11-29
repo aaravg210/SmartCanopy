@@ -52,10 +52,4 @@ export async function apiClient<T>(
   return response.json()
 }
 
-export function getWebSocketUrl(conversationId: string): string {
-  const wsProtocol = API_URL.startsWith('https') ? 'wss' : 'ws'
-  const wsHost = API_URL.replace(/^https?:\/\//, '')
-  return `${wsProtocol}://${wsHost}/api/agent/ws/${conversationId}`
-}
-
 export { API_URL }

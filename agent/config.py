@@ -1,5 +1,5 @@
 """
-Configuration management for SmartCanopy Agent
+Configuration management for the SmartCanopy backend
 Loads settings from environment variables with validation
 """
 
@@ -13,7 +13,6 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables"""
 
     # API Keys
-    anthropic_api_key: Optional[str] = Field(None, env='ANTHROPIC_API_KEY')
     usda_hardiness_api_key: Optional[str] = Field(None, env='USDA_HARDINESS_API_KEY')
 
     # Database
@@ -27,14 +26,6 @@ class Settings(BaseSettings):
         default='redis://localhost:6379/0',
         env='REDIS_URL'
     )
-
-    # Claude API Settings
-    claude_model: str = Field(
-        default='claude-opus-4-5-20251101',
-        env='CLAUDE_MODEL'
-    )
-    claude_max_tokens: int = Field(default=4096, env='CLAUDE_MAX_TOKENS')
-    claude_temperature: float = Field(default=1.0, env='CLAUDE_TEMPERATURE')
 
     # Application Settings
     debug: bool = Field(default=False, env='DEBUG')

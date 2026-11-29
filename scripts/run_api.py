@@ -27,8 +27,6 @@ if __name__ == "__main__":
     print("  • ReDoc: http://localhost:8000/api/redoc")
     print("  • Health Check: http://localhost:8000/api/health")
     print("\n🔌 Endpoints:")
-    print("  • POST /api/agent/chat - Chat with AI agent")
-    print("  • WS /api/agent/ws/{id} - Real-time streaming chat")
     print("  • GET /api/species/search - Search tree species")
     print("  • POST /api/cv/analyze - Run CV model analysis")
     print("  • GET /api/sites/{id} - Get planting site details")

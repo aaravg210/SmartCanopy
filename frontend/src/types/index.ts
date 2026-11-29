@@ -109,47 +109,6 @@ export interface SpeciesData {
   price_6ft: number | null
 }
 
-// Chat types
-export interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant' | 'system'
-  content: string
-  timestamp: Date
-  toolCalls?: ToolCall[]
-  isPartial?: boolean
-}
-
-export interface ToolCall {
-  tool: string
-  input: Record<string, unknown>
-  success?: boolean
-}
-
-export interface ChatRequest {
-  message: string
-  conversation_id?: string
-  conversation_history?: Array<{ role: string; content: string }>
-  site_context?: Record<string, unknown>
-  max_tool_rounds?: number
-}
-
-export interface ChatResponse {
-  conversation_id: string
-  response: string
-  conversation_history: Array<{ role: string; content: string }>
-  tool_calls: ToolCall[]
-  rounds: number
-  timestamp: string
-}
-
-// WebSocket message types
-export type WSMessage =
-  | { type: 'chunk'; text: string }
-  | { type: 'tool_use'; tool_name: string; tool_input: Record<string, unknown> }
-  | { type: 'tool_result'; tool_name: string; success: boolean }
-  | { type: 'complete'; full_response: string; tool_calls: ToolCall[]; conversation_id: string }
-  | { type: 'error'; message: string }
-
 // Species types
 export interface Species {
   species_id: string

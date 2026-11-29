@@ -472,7 +472,7 @@ function GetTreeTab({
         <h3 className="font-semibold text-lg mb-1">Get a tree from Our City Forest</h3>
         <p className="text-green-50 text-sm mb-1">
           Take home a 15-gallon tree from OCF&apos;s Community Nursery for a{' '}
-          <span className="font-semibold text-white">tax-deductible donation of $150–$200</span>.
+          <span className="font-semibold text-white">tax-deductible donation</span>.
         </p>
         <p className="text-green-100 text-xs mb-4">
           Your donation also helps OCF plant trees in underserved neighborhoods across Silicon Valley.

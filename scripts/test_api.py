@@ -95,65 +95,6 @@ async def test_species_detail(client: httpx.AsyncClient):
         print(f"\n⚠️ Species not found (database may not be seeded)")
 
 
-async def test_agent_chat(client: httpx.AsyncClient):
-    """Test agent chat endpoint"""
-    print_section("5. Agent Chat")
-
-    chat_request = {
-        "message": "Tell me about the environmental benefits of planting trees",
-        "max_tool_rounds": 3
-    }
-
-    print(f"\nSending message: {chat_request['message']}")
-
-    response = await client.post(
-        f"{API_BASE}/api/agent/chat",
-        json=chat_request,
-        timeout=30.0  # Agent may take time
-    )
-
-    print_response(response, show_body=False)
-
-    if response.status_code == 200:
-        data = response.json()
-        print(f"\n🤖 Agent Response:\n{data['response'][:500]}...")
-        print(f"\nRounds: {data['rounds']}")
-        print(f"Tools used: {len(data['tool_calls'])}")
-        print("\n✅ Agent chat working!")
-    else:
-        print("\n⚠️ Agent chat failed (check API key)")
-
-
-async def test_agent_chat_with_tools(client: httpx.AsyncClient):
-    """Test agent chat with tool usage"""
-    print_section("6. Agent Chat with Tools")
-
-    chat_request = {
-        "message": "Calculate the environmental benefits of planting 1 American Sycamore for 20 years",
-        "max_tool_rounds": 5
-    }
-
-    print(f"\nSending message: {chat_request['message']}")
-
-    response = await client.post(
-        f"{API_BASE}/api/agent/chat",
-        json=chat_request,
-        timeout=30.0
-    )
-
-    print_response(response, show_body=False)
-
-    if response.status_code == 200:
-        data = response.json()
-        print(f"\n🤖 Agent Response:\n{data['response'][:800]}...")
-        print(f"\n📊 Tool Calls: {len(data['tool_calls'])}")
-        for tool in data['tool_calls']:
-            print(f"  • {tool['tool']}")
-        print("\n✅ Agent tools working!")
-    else:
-        print("\n⚠️ Agent with tools failed (database may not be running)")
-
-
 async def test_cv_analysis(client: httpx.AsyncClient):
     """Test CV model analysis (requires Google Earth Engine)"""
     print_section("7. CV Model Analysis")
@@ -211,10 +152,6 @@ async def run_all_tests():
             await test_species_search(client)
             await test_species_detail(client)
 
-            # Agent tests
-            await test_agent_chat(client)
-            await test_agent_chat_with_tools(client)
-
             # CV and site tests (informational)
             await test_cv_analysis(client)
             await test_site_endpoints(client)
@@ -226,7 +163,6 @@ async def run_all_tests():
             print("  ✅ Root endpoint")
             print("  ✅ Species search")
             print("  ✅ Species detail")
-            print("  ✅ Agent chat")
             print("\nOptional (requires setup):")
             print("  ⚠️ CV analysis (needs GEE authentication)")
             print("  ⚠️ Site endpoints (needs CV analysis first)")

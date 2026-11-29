@@ -24,10 +24,9 @@ def test_imports():
     tests = [
         ("Core Python", ["pathlib", "asyncio", "typing"]),
         ("Data Science", ["numpy", "pandas", "geopandas"]),
-        ("ML/CV", ["torch", "torchvision", "deepforest"]),
+        ("CV", ["scipy", "pyproj", "rasterio", "osmnx"]),
         ("GEE", ["ee"]),
         ("API", ["fastapi", "uvicorn", "pydantic"]),
-        ("Agent", ["anthropic"]),
         ("Database", ["sqlalchemy", "asyncpg", "psycopg2"]),
         ("Testing", ["pytest", "pytest_asyncio"])
     ]
@@ -52,9 +51,8 @@ def test_project_structure():
 
     required_dirs = [
         "agent",
-        "agent/tools",
         "agent/services",
-        "agent/prompts",
+        "cv",
         "api",
         "api/routes",
         "database",
@@ -83,77 +81,14 @@ def test_configuration():
             env_content = f.read()
 
         # Check for required keys (not values, just keys)
-        required_keys = ["ANTHROPIC_API_KEY", "DATABASE_URL"]
+        required_keys = ["DATABASE_URL", "REDIS_URL"]
         for key in required_keys:
-            if key in env_content and not f"{key}=your-" in env_content and not f"{key}=sk-ant-your-" in env_content:
+            if key in env_content and not f"{key}=your-" in env_content:
                 print(f"  {GREEN}✓{RESET} {key} is configured")
             else:
                 print(f"  {YELLOW}⚠{RESET} {key} needs to be set in .env")
     else:
         print(f"  {RED}✗{RESET} .env file missing (copy from .env.example)")
-
-    # Check system prompt
-    prompt_path = Path("agent/prompts/system_prompt.txt")
-    if prompt_path.exists():
-        size = prompt_path.stat().st_size
-        print(f"  {GREEN}✓{RESET} System prompt exists ({size} bytes)")
-    else:
-        print(f"  {RED}✗{RESET} System prompt missing")
-
-
-async def test_agent_creation():
-    """Test if agent can be created"""
-    print(f"\n{BOLD}Testing Agent Initialization...{RESET}")
-
-    try:
-        from agent.agent import SmartCanopyAgent
-
-        # Try creating agent without tools (minimal setup)
-        try:
-            agent = SmartCanopyAgent(tools=[])
-            print(f"  {GREEN}✓{RESET} Agent created successfully")
-            print(f"  {BLUE}ℹ{RESET} Model: {agent.model}")
-            print(f"  {BLUE}ℹ{RESET} Tools registered: {len(agent.tools)}")
-            return True
-        except ValueError as e:
-            if "API key" in str(e):
-                print(f"  {YELLOW}⚠{RESET} Agent requires ANTHROPIC_API_KEY in .env")
-                return False
-            raise
-        except Exception as e:
-            print(f"  {RED}✗{RESET} Agent creation failed: {e}")
-            return False
-
-    except ImportError as e:
-        print(f"  {RED}✗{RESET} Cannot import agent: {e}")
-        return False
-
-
-async def test_tools_available():
-    """Test if all tools can be imported"""
-    print(f"\n{BOLD}Testing Tool Availability...{RESET}")
-
-    tools = [
-        ("species_recommender", "SpeciesRecommenderTool"),
-        ("environmental_calculator", "EnvironmentalCalculatorTool"),
-        ("pricing_calculator", "PricingCalculatorTool"),
-        ("hazard_checker", "HazardCheckerTool"),
-        ("photo_analyzer", "PhotoAnalyzerTool"),
-        ("maintenance_guide", "MaintenanceGuideTool"),
-        ("planting_instructions", "PlantingInstructionsTool")
-    ]
-
-    available_count = 0
-    for module_name, class_name in tools:
-        try:
-            module = __import__(f"agent.tools.{module_name}", fromlist=[class_name])
-            tool_class = getattr(module, class_name)
-            print(f"  {GREEN}✓{RESET} {class_name}")
-            available_count += 1
-        except Exception as e:
-            print(f"  {RED}✗{RESET} {class_name}: {e}")
-
-    print(f"\n  {BLUE}ℹ{RESET} {available_count}/7 tools available")
 
 
 def test_cv_model():
@@ -223,8 +158,6 @@ async def main():
     test_imports()
     test_project_structure()
     test_configuration()
-    await test_agent_creation()
-    await test_tools_available()
     test_cv_model()
     await test_database_schema()
     test_api_routes()

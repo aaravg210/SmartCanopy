@@ -164,58 +164,6 @@ class TestSiteEndpoints:
         assert isinstance(data, list)
 
 
-class TestAgentEndpoints:
-    """Test AI agent endpoints"""
-
-    def test_agent_chat_basic(self, client):
-        """Test POST /api/agent/chat with basic message"""
-        payload = {
-            "message": "Hello, what can you help me with?",
-            "conversation_history": []
-        }
-
-        # May fail without Claude API, but tests endpoint structure
-        response = client.post("/api/agent/chat", json=payload)
-
-        # Accept success or auth failures
-        assert response.status_code in [200, 401, 500]
-
-        if response.status_code == 200:
-            data = response.json()
-            assert "response" in data
-            assert "conversation_id" in data
-            assert "conversation_history" in data
-            assert "tool_calls" in data
-            assert "rounds" in data
-
-    def test_agent_chat_with_history(self, client):
-        """Test POST /api/agent/chat with conversation history"""
-        payload = {
-            "message": "What are the benefits?",
-            "conversation_id": "test-123",
-            "conversation_history": [
-                {"role": "user", "content": "Tell me about trees"},
-                {"role": "assistant", "content": "Trees provide many benefits..."}
-            ]
-        }
-
-        response = client.post("/api/agent/chat", json=payload)
-
-        # Accept success or auth failures
-        assert response.status_code in [200, 401, 500]
-
-    def test_agent_chat_validation(self, client):
-        """Test POST /api/agent/chat with invalid input"""
-        payload = {
-            "message": "",  # Empty message should fail validation
-            "conversation_history": []
-        }
-
-        response = client.post("/api/agent/chat", json=payload)
-
-        assert response.status_code == 422  # Validation error
-
-
 class TestCVEndpoints:
     """Test computer vision analysis endpoints"""
 
@@ -280,7 +228,7 @@ class TestErrorHandling:
 
     def test_method_not_allowed(self, client):
         """Test 405 for wrong HTTP method"""
-        response = client.get("/api/agent/chat")  # Should be POST
+        response = client.delete("/api/health")  # Only GET is allowed
 
         assert response.status_code == 405
 
