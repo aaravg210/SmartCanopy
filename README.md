@@ -250,7 +250,7 @@ All analysis thresholds are named constants at the top of `cv/site_analysis.py`:
 ## Deployment
 
 - **Website:** Next.js on Vercel, deployed automatically from `main`.
-- **Analysis server:** FastAPI in Docker on an Oracle Cloud VM (`Dockerfile`), configured with a `.env` file. A monthly cron job refreshes the OpenStreetMap cache.
+- **Analysis server:** FastAPI in Docker on an Oracle Cloud VM (`Dockerfile`), configured with a `.env` file. `scripts/monthly_osm_refresh.sh` is meant to run from the server's crontab on the 1st of each month to refresh the OpenStreetMap cache (install line is in the script header).
 - `POST /api/cv/analyze` is rate-limited per visitor (12 analyses / 10 min) and to 3 concurrent analyses.
 
 ## Troubleshooting
