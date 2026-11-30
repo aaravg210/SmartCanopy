@@ -1,6 +1,15 @@
-# SmartCanopy - AI-Powered Urban Tree Planting System
+# SmartCanopy — find where to plant a tree
 
-An intelligent system that identifies optimal locations for planting trees in urban environments and recommends suitable plant species based on environmental and geographic factors.
+SmartCanopy helps Bay Area residents find good spots to plant a tree near their home, pick a species that fits the space, see its environmental benefits, and get the tree from [Our City Forest](https://www.ourcityforest.org)'s Community Nursery.
+
+**Live site:** https://smart-canopy.vercel.app
+
+### How it works for a visitor
+1. Enter a Bay Area address.
+2. SmartCanopy analyzes recent satellite imagery around it (usually a few seconds) and marks open, green ground with enough room for a tree, away from existing trees, roads and buildings.
+3. Tap a site to see recommended species, the tree's projected benefits, and how to get a tree from Our City Forest.
+
+SmartCanopy is an independent tool; it is not operated by Our City Forest.
 
 ## Overview
 
@@ -102,7 +111,7 @@ source venv/bin/activate
 python scripts/seed_plants.py
 ```
 
-This will populate the database with 5 sample tree species. To add more species, see `scripts/seed_plants.py`.
+This populates a few sample species. To load Our City Forest's approved species list, also run `python scripts/seed_ocf_species.py`.
 
 ### 5. Configure API Keys
 
@@ -128,24 +137,30 @@ REDIS_URL=redis://localhost:6379/0
 # Test Google Earth Engine connection
 python test_gee.py
 
-# Download imagery for an address
-python download_imagery.py
+# Analyze an address and write a 4-panel debug image + timings to analysis_data/debug/
+python scripts/cv_debug.py "1350 Cherry Ave, San Jose, CA 95125"
 
-# Run full planting site detection
-python planting_site_detector.py
+# Build the local OpenStreetMap cache (roads/buildings) used for fast analysis; refresh monthly
+python scripts/refresh_osm_cache.py
 ```
 
-Edit the `test_address` variable in each script to analyze different locations.
-
-### Start API Server (Coming Soon)
+### Start the API server
 
 ```bash
-# Start FastAPI backend
 uvicorn api.main:app --reload
-
-# API will be available at http://localhost:8000
-# Docs at http://localhost:8000/docs
+# API at http://localhost:8000 (interactive docs at /api/docs when DEBUG=true)
 ```
+
+### Start the website
+
+```bash
+cd frontend
+npm install
+cp .env.example .env.local   # set NEXT_PUBLIC_MAPBOX_TOKEN
+npm run dev                  # http://localhost:3000
+```
+
+The website's `/api/*` routes proxy to the backend at `BACKEND_URL` (defaults to the production server). Leave `NEXT_PUBLIC_API_URL` empty to use that proxy.
 
 ## Project Structure
 
@@ -171,11 +186,13 @@ urban-tree-ai/
 ├── scripts/                   # Utility scripts
 │   └── seed_plants.py        # Database seeding
 │
-├── data_pipeline.py          # GEE imagery fetching
-├── download_imagery.py       # Image downloader
-├── osm_filter.py            # OpenStreetMap integration
-├── test_deepforest.py       # Tree detection
-├── planting_site_detector.py # Main CV pipeline
+├── frontend/                  # Next.js website (Vercel)
+├── docs/archive/              # Historical notes (not current)
+│
+├── data_pipeline.py          # Earth Engine imagery fetch (one computePixels call)
+├── download_imagery.py       # Debug image writer
+├── osm_filter.py            # OpenStreetMap infrastructure masks
+├── planting_site_detector.py # Orchestrates the analysis
 │
 ├── docker-compose.yml        # Docker services
 ├── requirements.txt          # Python dependencies
@@ -184,11 +201,14 @@ urban-tree-ai/
 
 ## Data Sources
 
+- **Our City Forest**: approved tree species list, Community Nursery information
+- **USDA NAIP** (via Google Earth Engine): 0.6 m aerial imagery used for NDVI
+- **Meta / WRI global canopy height** (via Google Earth Engine): existing tree detection
+- **USGS 3DEP** (via Google Earth Engine): terrain slope
+- **OpenStreetMap** (Geofabrik extract): roads, buildings, parking, sports surfaces
 - **USDA PLANTS Database**: Plant species information
 - **i-Tree Species Database**: Environmental benefits (CO2, stormwater, air quality)
 - **USDA Hardiness Zone API**: Climate zone lookups
-- **Google Earth Engine**: Satellite imagery (NAIP, DEM)
-- **OpenStreetMap**: Infrastructure data (roads, buildings)
 
 ## Development
 
@@ -210,35 +230,28 @@ docker-compose --profile tools up redis-commander
 ### Running Tests
 
 ```bash
-# Install test dependencies
-pip install pytest pytest-asyncio pytest-cov
-
-# Run tests
-pytest
-
-# With coverage
-pytest --cov=agent --cov=api
+pytest                         # full suite; no network, API keys, Postgres or Redis needed
+pytest tests/test_site_analysis.py   # site-analysis unit tests only
 ```
 
 ## Key Parameters
 
-### Buffer Radius (`buffer_m`)
-- Controls geographic area analyzed around an address
-- Default: 100m for analysis, 500m for imagery fetching
-- Larger = more area but slower processing
+All analysis thresholds are named constants at the top of `cv/site_analysis.py`:
 
-### NDVI Thresholds
-- Min: 0.15 (excludes pavement)
-- Max: 0.65 (excludes dense forest)
-- Adjust in `planting_site_detector.py:find_planting_sites()`
+| Parameter | Value |
+|---|---|
+| Analysis radius around the address | 30 m |
+| Plantable ground | every pixel NDVI ≥ 0.20, site surroundings average ≥ 0.25 |
+| Existing trees | canopy height ≥ 2.5 m, kept 2 m clear |
+| Room needed | ≥ 0.9 m clearance (≈ 6 ft wide strip), sites ≥ 6 m apart, up to 8 sites |
+| Max slope | 15° |
+| Clearance from buildings | 3 m (OpenStreetMap footprints) |
 
-### Slope Threshold
-- Max: 15° (steeper slopes excluded)
+## Deployment
 
-### DeepForest Confidence
-- Default: 0.3
-- Lower = more detections (including false positives)
-- Higher = fewer, more confident detections
+- **Website:** Next.js on Vercel, deployed automatically from `main`.
+- **Analysis server:** FastAPI in Docker on an Oracle Cloud VM (`Dockerfile`), configured with a `.env` file. A monthly cron job refreshes the OpenStreetMap cache.
+- `POST /api/cv/analyze` is rate-limited per visitor (12 analyses / 10 min) and to 3 concurrent analyses.
 
 ## Troubleshooting
 
@@ -277,15 +290,16 @@ redis-cli ping
 
 ## Contributing
 
-This is an academic/research project. For questions or contributions, please open an issue.
+This is an independent student project. For questions or suggestions, please open an issue.
 
 ## License
 
-[Add your license here]
+License to be determined. Map data © OpenStreetMap contributors (ODbL); basemap © Mapbox.
 
 ## Acknowledgments
 
-- **DeepForest**: Tree detection model
+- **Our City Forest**: species list and nursery program
 - **Google Earth Engine**: Satellite imagery
+- **Meta / World Resources Institute**: Global canopy height map
 - **i-Tree**: Environmental benefits data
 - **USDA**: Plant species and hardiness zone data

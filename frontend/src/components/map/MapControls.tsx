@@ -13,7 +13,7 @@ interface Suggestion {
 }
 
 export default function MapControls() {
-  const { currentTier, selectedCity, resetView, flyToCoordinates } = useMapStore()
+  const { currentTier, flyToCoordinates } = useMapStore()
   const { analyzeAddress, isAnalyzing, analysisProgress, error, currentAnalysis, clearAnalysis, selectedSite } = useAnalysisStore()
 
   const [searchAddress, setSearchAddress] = useState('')
@@ -65,6 +65,8 @@ export default function MapControls() {
       const store = useAnalysisStore.getState()
       if (store.currentAnalysis) {
         flyToCoordinates([store.currentAnalysis.longitude, store.currentAnalysis.latitude], 18)
+        // On phones the search card covers half the map — tuck it away once results are in
+        if (!store.error && window.matchMedia('(max-width: 639px)').matches) setShowSearch(false)
       }
     } catch (err) {
       console.error('Analysis failed:', err)
@@ -92,7 +94,7 @@ export default function MapControls() {
     <>
       {/* Header with branding */}
       <div className="absolute top-4 left-4 z-10">
-        <div className="bg-white rounded-lg shadow-lg px-4 py-3">
+        <a href="/" className="block bg-white rounded-lg shadow-lg px-4 py-3 hover:bg-gray-50 transition-colors" aria-label="SmartCanopy home">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-canopy-500 rounded-lg flex items-center justify-center">
               <svg className="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24">
@@ -102,53 +104,22 @@ export default function MapControls() {
             </div>
             <h1 className="font-semibold text-gray-900">SmartCanopy</h1>
           </div>
-        </div>
+        </a>
       </div>
 
-      {/* Tier indicator and breadcrumb */}
-      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-10">
-        <div className="bg-white rounded-full shadow-lg px-4 py-2 flex items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <div className={`w-2.5 h-2.5 rounded-full transition-colors ${currentTier === 'city' ? 'bg-canopy-500' : 'bg-gray-300'}`} />
-            <div className={`w-2.5 h-2.5 rounded-full transition-colors ${currentTier === 'neighborhood' ? 'bg-canopy-500' : 'bg-gray-300'}`} />
-            <div className={`w-2.5 h-2.5 rounded-full transition-colors ${currentTier === 'street' ? 'bg-canopy-500' : 'bg-gray-300'}`} />
-          </div>
-          <div className="w-px h-4 bg-gray-300" />
-          <span className="text-sm text-gray-600">
-            {currentTier === 'city' && 'City Overview'}
-            {currentTier === 'neighborhood' && (
-              <>
-                <button onClick={resetView} className="text-canopy-600 hover:text-canopy-700">US</button>
-                <span className="mx-1">/</span>
-                {selectedCity?.name || 'Neighborhood'}
-              </>
-            )}
-            {currentTier === 'street' && (
-              <>
-                <button onClick={resetView} className="text-canopy-600 hover:text-canopy-700">US</button>
-                <span className="mx-1">/</span>
-                <span className="text-gray-600">{selectedCity?.name || 'Location'}</span>
-                <span className="mx-1">/</span>
-                Street View
-              </>
-            )}
+      {/* Click hint — wide screens; narrower screens show it in the results card */}
+      {showClickHint && (
+        <div className="hidden xl:flex absolute top-4 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+          <span className="bg-blue-600 text-white text-sm font-semibold px-5 py-2 rounded-full shadow-md whitespace-nowrap">
+            Click a numbered planting site to see species &amp; benefits
           </span>
         </div>
-
-        {/* Click-hint pill — shown after analysis until user clicks a site */}
-        {showClickHint && (
-          <div className="mt-2 flex justify-center">
-            <span className="bg-blue-600 text-white text-sm font-semibold px-5 py-2 rounded-full shadow-md">
-              Click a blue planting site to see species &amp; benefits
-            </span>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Search / Analyze Address */}
       <div className="absolute top-[5.5rem] left-4 z-10">
         {!showSearch ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
             <button
               onClick={() => { setShowSearch(true); setShowOnboarding(false) }}
               className="bg-white rounded-lg shadow-lg px-4 py-2.5 flex items-center gap-2 hover:bg-gray-50 transition-colors"
@@ -161,7 +132,7 @@ export default function MapControls() {
             {showOnboarding && !currentAnalysis && (
               <div className="flex items-center gap-0 pointer-events-none">
                 {/* Left-pointing triangle tip */}
-                <div className="w-0 h-0 border-t-[7px] border-t-transparent border-b-[7px] border-b-transparent border-r-[9px] border-r-blue-600" />
+                <div className="hidden sm:block w-0 h-0 border-t-[7px] border-t-transparent border-b-[7px] border-b-transparent border-r-[9px] border-r-blue-600" />
                 <span className="bg-blue-600 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow-md whitespace-nowrap">
                   Start here — analyze any address
                 </span>
@@ -169,7 +140,7 @@ export default function MapControls() {
             )}
           </div>
         ) : (
-          <div className="bg-white rounded-lg shadow-lg p-4 w-80">
+          <div className="bg-white rounded-lg shadow-lg p-4 w-[min(20rem,calc(100vw-2rem))]">
             <div className="flex items-center gap-2 mb-3">
               <svg className="w-5 h-5 text-canopy-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
@@ -244,8 +215,8 @@ export default function MapControls() {
 
       {/* Analysis Results Summary */}
       {currentAnalysis && currentTier === 'street' && (
-        <div className="absolute top-2.5 right-16 z-10">
-          <div className="bg-white rounded-lg shadow-lg p-4 w-64">
+        <div className="absolute z-10 left-3 right-3 bottom-8 sm:left-auto sm:bottom-auto sm:top-32 sm:right-4 lg:top-2.5 lg:right-16">
+          <div className="bg-white rounded-lg shadow-lg p-4 sm:w-64">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-medium text-gray-700">Analysis Results</span>
               <button onClick={clearAnalysis} className="text-xs text-gray-400 hover:text-gray-600">Clear</button>
@@ -257,6 +228,11 @@ export default function MapControls() {
               </div>
             </div>
             <p className="text-xs text-gray-400 mt-2 pt-2 border-t truncate">{currentAnalysis.address}</p>
+            {currentAnalysis.planting_sites.length > 0 && (
+              <p className="xl:hidden text-xs text-blue-700 font-medium mt-2">
+                Tap a numbered site for species &amp; benefits. Higher number = better site.
+              </p>
+            )}
           </div>
         </div>
       )}

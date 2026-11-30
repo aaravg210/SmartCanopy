@@ -6,30 +6,6 @@ export interface ViewState {
   zoom: number
 }
 
-// City data (Tier 1 - Mock)
-export interface CityData {
-  id: string
-  name: string
-  state: string
-  coordinates: [number, number] // [lng, lat]
-  bounds: [[number, number], [number, number]] // [[sw_lng, sw_lat], [ne_lng, ne_lat]]
-  canopyPercentage: number
-  population: number
-  treeEquityScore: number // 0-100
-}
-
-// Neighborhood data (Tier 2 - Mock)
-export interface NeighborhoodCell {
-  id: string
-  cityId: string
-  name: string
-  geometry: GeoJSON.Polygon
-  canopyPercentage: number
-  heatIslandIndex: number // 0-100, higher = hotter
-  needScore: number // calculated: inverse of canopy + heat
-  center: [number, number]
-}
-
 // API Response Types (from backend)
 export interface PlantingSiteResponse {
   site_id: string

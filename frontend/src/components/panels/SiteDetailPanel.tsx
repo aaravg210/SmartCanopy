@@ -578,7 +578,7 @@ function GetTreeTab({
 
       <p className="text-sm text-gray-700 text-center">
         SmartCanopy is an independent tool supporting urban forestry in the Bay Area.
-        Donation amounts, hours, and species availability are set by Our City Forest and may change — check
+        Donation details, hours, and species availability are set by Our City Forest and may change — check
         their website before visiting.
       </p>
     </div>

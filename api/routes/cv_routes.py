@@ -3,14 +3,16 @@ Computer Vision Model Integration Routes
 Bridges the existing CV model with the database and API
 """
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+from collections import deque
 import logging
 import uuid
 import json
 import asyncio
 import threading
+import time
 from datetime import datetime
 import sys
 import os
@@ -40,6 +42,13 @@ SQ_FT_PER_M2 = 10.7639
 FT_PER_M = 3.28084
 NEARBY_ROAD_M = 8.0       # site counts as "near a road" within this distance
 NEARBY_BUILDING_M = 6.0   # ...and "near a building"
+
+# Abuse protection for the public POST /analyze endpoint (single worker → in-memory is fine)
+RATE_LIMIT_PER_CLIENT = int(os.environ.get("CV_RATE_LIMIT_PER_CLIENT", "12"))
+RATE_LIMIT_WINDOW_S = int(os.environ.get("CV_RATE_LIMIT_WINDOW_S", "600"))
+MAX_RUNNING_JOBS = int(os.environ.get("CV_MAX_RUNNING_JOBS", "3"))
+MAX_JOBS_IN_FLIGHT = int(os.environ.get("CV_MAX_JOBS_IN_FLIGHT", "20"))  # running + waiting
+REDIS_RETRY_S = 300
 
 
 # ---------------------------------------------------------------------------
@@ -125,24 +134,47 @@ def get_db_manager() -> DatabaseManager:
     return _db_manager
 
 
+_cache_retry_at = 0.0
+
+
 async def get_cache() -> Optional[CacheService]:
-    global _cache_service
-    if _cache_service is None:
-        try:
-            svc = CacheService(settings.redis_url)
-            await svc.connect()
-            _cache_service = svc
-        except Exception:
-            logger.warning("Redis unavailable — job status stored in memory only")
+    """Redis if reachable; otherwise None (re-checked every REDIS_RETRY_S seconds)."""
+    global _cache_service, _cache_retry_at
+    if _cache_service is not None:
+        return _cache_service
+    if not settings.redis_url or time.time() < _cache_retry_at:
+        return None
+    try:
+        svc = CacheService(settings.redis_url)
+        await svc.connect()
+        await asyncio.wait_for(svc.client.ping(), timeout=3)  # connect() is lazy; prove it works
+        _cache_service = svc
+    except Exception as e:
+        logger.warning(f"Redis unavailable ({type(e).__name__}) — using in-memory job storage; "
+                       f"retrying in {REDIS_RETRY_S}s")
+        _cache_retry_at = time.time() + REDIS_RETRY_S
     return _cache_service
 
 
-# In-memory fallback for job status when Redis is unavailable
-_memory_jobs: Dict[str, dict] = {}
+# In-memory job status (always written; Redis is optional). job_id -> (timestamp, payload)
+_memory_jobs: Dict[str, Tuple[float, dict]] = {}
+_last_prune = 0.0
+
+
+def _prune_memory_jobs(now: float):
+    global _last_prune
+    if now - _last_prune < 60:
+        return
+    _last_prune = now
+    expired = [k for k, (ts, _) in _memory_jobs.items() if now - ts > JOB_TTL_SECONDS]
+    for k in expired:
+        _memory_jobs.pop(k, None)
 
 
 async def _set_job(job_id: str, payload: dict):
-    _memory_jobs[job_id] = payload  # always write to memory
+    now = time.time()
+    _memory_jobs[job_id] = (now, payload)
+    _prune_memory_jobs(now)
     cache = await get_cache()
     if cache:
         await cache.set(f"job:{job_id}", json.dumps(payload), ttl=JOB_TTL_SECONDS)
@@ -158,7 +190,55 @@ async def _get_job(job_id: str) -> Optional[dict]:
                 return json.loads(raw) if isinstance(raw, str) else raw
         except Exception:
             pass
-    return _memory_jobs.get(job_id)
+    entry = _memory_jobs.get(job_id)
+    return entry[1] if entry else None
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting
+# ---------------------------------------------------------------------------
+
+_client_hits: Dict[str, deque] = {}
+_jobs_in_flight = 0
+_run_slots: Optional[Tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = None
+
+
+def _client_key(http_request: Request) -> str:
+    """Visitor IP. Requests arrive via the Vercel proxy, which forwards X-Forwarded-For."""
+    xff = http_request.headers.get("x-forwarded-for", "")
+    if xff.strip():
+        return xff.split(",")[0].strip()
+    return http_request.client.host if http_request.client else "unknown"
+
+
+def _check_rate_limit(key: str):
+    now = time.time()
+    hits = _client_hits.setdefault(key, deque())
+    while hits and hits[0] <= now - RATE_LIMIT_WINDOW_S:
+        hits.popleft()
+    if len(hits) >= RATE_LIMIT_PER_CLIENT:
+        raise HTTPException(
+            status_code=429,
+            detail="You've run a lot of analyses in a short time. Please wait a few minutes and try again.",
+        )
+    if _jobs_in_flight >= MAX_JOBS_IN_FLIGHT:
+        raise HTTPException(
+            status_code=429,
+            detail="SmartCanopy is busy right now. Please try again in a minute.",
+        )
+    hits.append(now)
+    if len(_client_hits) > 5000:  # drop idle clients
+        for k in [k for k, d in _client_hits.items() if not d or d[-1] <= now - RATE_LIMIT_WINDOW_S]:
+            _client_hits.pop(k, None)
+
+
+def _get_run_slots() -> asyncio.Semaphore:
+    """Semaphore limiting concurrent analyses, bound to the current event loop."""
+    global _run_slots
+    loop = asyncio.get_running_loop()
+    if _run_slots is None or _run_slots[0] is not loop:
+        _run_slots = (loop, asyncio.Semaphore(MAX_RUNNING_JOBS))
+    return _run_slots[1]
 
 
 def _ndvi_category(v: float) -> str:
@@ -203,7 +283,17 @@ def _analysis_cache_key(request: AnalysisRequest) -> str:
 # ---------------------------------------------------------------------------
 
 async def _run_analysis_job(job_id: str, request: AnalysisRequest):
-    """Run the full CV pipeline as a background task and persist results."""
+    """Run one analysis, at most MAX_RUNNING_JOBS at a time."""
+    global _jobs_in_flight
+    try:
+        async with _get_run_slots():
+            await _analysis_job_body(job_id, request)
+    finally:
+        _jobs_in_flight -= 1
+
+
+async def _analysis_job_body(job_id: str, request: AnalysisRequest):
+    """Run the full CV pipeline and persist results."""
     await _set_job(job_id, {"status": "running", "message": "Fetching satellite imagery and analyzing ground cover…"})
 
     try:
@@ -345,7 +435,8 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
 
     except Exception as e:
         logger.error(f"[job {job_id}] failed: {e}", exc_info=True)
-        await _set_job(job_id, {"status": "error", "message": str(e)})
+        await _set_job(job_id, {"status": "error",
+                                "message": "Something went wrong analyzing this address. Please try again."})
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +444,8 @@ async def _run_analysis_job(job_id: str, request: AnalysisRequest):
 # ---------------------------------------------------------------------------
 
 @router.post("/analyze", response_model=JobSubmitResponse)
-async def analyze_address(request: AnalysisRequest, background_tasks: BackgroundTasks):
+async def analyze_address(request: AnalysisRequest, background_tasks: BackgroundTasks,
+                          http_request: Request):
     """
     Start a CV analysis for an address (async).
 
@@ -373,7 +465,11 @@ async def analyze_address(request: AnalysisRequest, background_tasks: Background
                 await _set_job(job_id, {"status": "complete", "message": "Served from cache.", "result": json.loads(cached)})
                 return JobSubmitResponse(job_id=job_id, status="complete", message="Results loaded from cache.")
 
+    global _jobs_in_flight
+    _check_rate_limit(_client_key(http_request))  # cache hits above don't count
+
     job_id = str(uuid.uuid4())
+    _jobs_in_flight += 1
     await _set_job(job_id, {"status": "pending", "message": "Queued"})
     background_tasks.add_task(_run_analysis_job, job_id, request)
     return JobSubmitResponse(job_id=job_id)
@@ -392,13 +488,17 @@ async def get_job_status(job_id: str):
     """
     payload = await _get_job(job_id)
     if payload is None:
-        raise HTTPException(status_code=404, detail=f"No job found with ID: {job_id}")
+        raise HTTPException(status_code=404, detail="This analysis has expired. Please search the address again.")
     return JobStatusResponse(job_id=job_id, **payload)
 
 
 @router.get("/analysis/{analysis_id}")
 async def get_analysis(analysis_id: str):
     """Get stored CV analysis results by analysis ID."""
+    try:
+        uuid.UUID(analysis_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No analysis found with this ID.")
     try:
         db_manager = get_db_manager()
 
@@ -409,7 +509,7 @@ async def get_analysis(analysis_id: str):
             sites = result.scalars().all()
 
             if not sites:
-                raise HTTPException(status_code=404, detail=f"No analysis found with ID: {analysis_id}")
+                raise HTTPException(status_code=404, detail="No analysis found with this ID.")
 
             def _area_sq_ft(site) -> int:
                 px = site.location_pixels or {}
@@ -442,4 +542,4 @@ async def get_analysis(analysis_id: str):
         raise
     except Exception as e:
         logger.error(f"Error retrieving analysis: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error retrieving analysis: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not load this analysis right now. Please try again.")

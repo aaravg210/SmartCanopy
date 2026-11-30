@@ -171,7 +171,7 @@ async def main():
     print(f"  1. Review output above")
     print(f"  2. Fix any {RED}✗{RESET} (missing) items")
     print(f"  3. Configure any {YELLOW}⚠{RESET} (warning) items")
-    print(f"  4. See {BLUE}QUICK_TEST_GUIDE.md{RESET} for detailed testing")
+    print(f"  4. See {BLUE}README.md{RESET} for setup and testing")
     print()
 
 

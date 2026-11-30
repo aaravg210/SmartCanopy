@@ -25,7 +25,7 @@ function MapLoadingState() {
 
 export default function MapPage() {
   return (
-    <main className="relative w-full h-screen">
+    <main className="relative w-full h-screen supports-[height:100dvh]:h-[100dvh]">
       <Suspense fallback={<MapLoadingState />}>
         <MapContainer />
       </Suspense>

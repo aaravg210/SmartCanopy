@@ -1,17 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
+import { proxyToBackend } from '@/lib/backend'
 
-const BACKEND = 'http://138.2.213.17:8000'
+export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest) {
-  try {
-    const qs = request.nextUrl.search
-    const res = await fetch(`${BACKEND}/api/species/search${qs}`)
-    const data = await res.text()
-    return new NextResponse(data, {
-      status: res.status,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  } catch {
-    return NextResponse.json({ detail: 'Backend unreachable' }, { status: 502 })
-  }
+  return proxyToBackend(`/api/species/search${request.nextUrl.search}`)
 }

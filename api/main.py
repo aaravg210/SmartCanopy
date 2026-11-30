@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from agent.config import settings
-from api.routes import species_routes, site_routes, cv_routes
+from api.routes import species_routes, cv_routes
 
 # Setup logging
 logging.basicConfig(
@@ -35,13 +35,14 @@ async def lifespan(app: FastAPI):
 
 # Create FastAPI app
 app = FastAPI(
-    title="SmartCanopy AI API",
-    description="AI-powered urban tree planting recommendations using satellite imagery and environmental data",
+    title="SmartCanopy API",
+    description="Urban tree planting site analysis using satellite imagery and environmental data",
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json"
+    # Interactive API docs only in development; the public deployment doesn't advertise its API.
+    docs_url="/api/docs" if settings.debug else None,
+    redoc_url="/api/redoc" if settings.debug else None,
+    openapi_url="/api/openapi.json" if settings.debug else None,
 )
 
 # CORS Middleware
@@ -106,17 +107,14 @@ async def health_check():
 async def root():
     """Root endpoint with API information"""
     return {
-        "name": "SmartCanopy AI API",
+        "name": "SmartCanopy API",
         "version": "1.0.0",
-        "description": "AI-powered urban tree planting recommendations",
-        "documentation": "/api/docs",
         "health_check": "/api/health"
     }
 
 
 # Include routers
 app.include_router(species_routes.router, prefix="/api/species", tags=["Species"])
-app.include_router(site_routes.router, prefix="/api/sites", tags=["Sites"])
 app.include_router(cv_routes.router, prefix="/api/cv", tags=["Computer Vision"])
 
 

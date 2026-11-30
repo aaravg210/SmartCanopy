@@ -1,25 +1,14 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
+import { proxyToBackend } from '@/lib/backend'
 
-const BACKEND = 'http://138.2.213.17:8000'
-
-export async function GET() {
-  return NextResponse.json({ route: 'cv/analyze', method: 'GET works' })
-}
+export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
-  try {
-    const body = await request.text()
-    const res = await fetch(`${BACKEND}/api/cv/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-    })
-    const data = await res.text()
-    return new NextResponse(data, {
-      status: res.status,
-      headers: { 'Content-Type': 'application/json' },
-    })
-  } catch (e) {
-    return NextResponse.json({ detail: String(e) }, { status: 502 })
-  }
+  // Pass the visitor's IP through so the backend can rate-limit per visitor
+  const forwardedFor = request.headers.get('x-forwarded-for') ?? request.ip ?? ''
+  return proxyToBackend('/api/cv/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': forwardedFor },
+    body: await request.text(),
+  })
 }

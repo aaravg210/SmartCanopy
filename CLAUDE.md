@@ -65,6 +65,7 @@ pytest                            # Run all tests
 pytest -m unit                    # Unit tests only
 pytest -m integration             # Integration tests
 pytest tests/test_site_analysis.py                     # CV unit tests (synthetic, no network)
+pytest tests/test_api_integration.py                   # API tests (in-memory SQLite, stub detector, no Redis)
 pytest tests/test_site_analysis.py::test_spacing_respected  # Single test
 pytest --cov=agent --cov=api      # With coverage
 ```
@@ -104,18 +105,21 @@ coords ─┬─ [data_pipeline.py] GEE: ONE computePixels → float R,G,B,N + 3
 - `services/cache_service.py` - Redis caching with TTL
 - `services/hardiness_zone_api.py` - USDA hardiness zone lookups
 - `services/itree_integration.py` - iTree Tools API integration for species data
-- `services/site_data_loader.py` - Loads site data for `site_routes`
 
 ### API (`api/`)
 - `main.py` - FastAPI app with async context managers
-- `routes/` - Endpoints for species, sites, CV operations
+- `routes/` - `species_routes.py` (species search/detail) and `cv_routes.py` (analyze → job polling, stored analyses). `cv_routes` holds the in-memory job store (pruned after 1 h), the per-visitor rate limit (`CV_RATE_LIMIT_*` env vars; visitor IP comes from `X-Forwarded-For` set by the Vercel proxy) and the Redis health check (dead Redis is skipped and re-checked every 5 min)
+- Client-facing errors must be generic strings; log details with `exc_info=True` instead of returning `str(e)`. Errors are returned as `{"error": {"message": ...}}` (see `api/main.py`); the frontend's `apiClient` reads that shape
+- API docs (`/api/docs`) are only served when `DEBUG=true`
 - `schemas/` - Pydantic request/response schemas
 
 ### Frontend (`frontend/`)
 - Next.js 14 app with TypeScript, Tailwind CSS, Mapbox GL
 - State management via Zustand (`src/stores/`)
 - Components in `src/components/`; the site tabs live in `src/components/panels/SiteDetailPanel.tsx` (OCF nursery address/hours/emails are constants at its top)
-- The backend IP is hard-coded in `next.config.js` and the route handlers under `src/app/api/`
+- Route handlers under `src/app/api/` proxy to the backend via `src/lib/backend.ts` (`BACKEND_URL` env, defaults to the Oracle VM; `next.config.js` repeats it for the catch-all rewrite). They are `force-dynamic` and fetch with `cache: 'no-store'`
+- Mobile: the map UI is responsive at Tailwind's `sm`/`lg`/`xl` breakpoints (panel full-screen on phones, results card at the bottom). Check phone (390 px) and desktop when changing map overlays
+- There is no city/neighborhood overview layer: placeholder canopy/"need" data was removed on purpose. Don't add map data that isn't real
 
 ### Database Schema
 Core tables in `database/schema.sql`: `plant_species`, `planting_sites`. (`conversations`, `recommendations`, `tool_executions` are unused leftovers from the removed chat agent.)
@@ -128,7 +132,7 @@ Tests in `tests/` use pytest with markers defined in `pytest.ini`:
 
 Fixtures in `tests/conftest.py` provide:
 - `db_manager` - In-memory SQLite for tests
-- `cache_service` - Isolated Redis DB 15
+- `cache_service` - Isolated Redis DB 15 (needs a local Redis; the API tests don't use it)
 - `sample_species`, `sample_planting_site` - Test data
 
 Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
@@ -152,4 +156,5 @@ Async mode: `asyncio_mode = auto` (no need for `@pytest.mark.asyncio`)
 - **GEE Rate Limits**: `cache/` directory stores API responses to avoid repeated requests
 - **CV tests**: `pytest tests/test_site_analysis.py` runs on synthetic scenes; real-imagery tuning is done by eye with `scripts/cv_debug.py`
 - **All GEE scripts** call `ee.Initialize(project='urban-tree-ai')` - auth required first
+- **Old docs** live in `docs/archive/` and describe removed features; don't treat them as current
 - **Deploy**: backend is the `smartcanopy` Docker container on the Oracle VM (`--env-file .env`, `cache/` mounted); frontend auto-deploys from `main` on Vercel

@@ -4,7 +4,7 @@ Provides species search and details
 """
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
 import logging
 
@@ -149,7 +149,7 @@ async def search_species(
 
     except Exception as e:
         logger.error(f"Species search error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error searching species: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not load tree species right now. Please try again.")
 
 
 @router.get("/{species_id}", response_model=SpeciesDetailResponse)
@@ -186,7 +186,7 @@ async def get_species(species_id: str):
         raise
     except Exception as e:
         logger.error(f"Error retrieving species: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error retrieving species: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not load this species right now. Please try again.")
 
 
 @router.get("/")
@@ -218,4 +218,4 @@ async def list_all_species(
 
     except Exception as e:
         logger.error(f"Error listing species: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error listing species: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not load tree species right now. Please try again.")

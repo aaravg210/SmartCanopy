@@ -26,13 +26,6 @@ export const MAPBOX_CONFIG = {
   },
 }
 
-// Color scales for tree equity
-export const EQUITY_COLORS = {
-  critical: '#ef4444', // RED - <15% canopy
-  low: '#f97316',      // ORANGE - 15-25% canopy
-  healthy: '#22c55e',  // GREEN - >25% canopy
-}
-
 // Colors for planting sites
 export const SITE_COLORS = {
   recommended: '#3b82f6', // Blue

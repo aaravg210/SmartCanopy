@@ -39,10 +39,15 @@ export async function apiClient<T>(
   }
 
   if (!response.ok) {
-    let errorMessage = `API Error: ${response.status}`
+    let errorMessage =
+      response.status === 429
+        ? 'Too many requests right now. Please wait a minute and try again.'
+        : 'Something went wrong. Please try again in a moment.'
     try {
       const errorData = await response.json()
-      errorMessage = errorData.detail || errorData.message || errorMessage
+      // Backend errors look like {"error": {"message": "..."}}; framework errors use {"detail": "..."}
+      const message = errorData?.error?.message ?? errorData?.detail ?? errorData?.message
+      if (typeof message === 'string' && message.trim()) errorMessage = message
     } catch {
       // Response wasn't JSON
     }
