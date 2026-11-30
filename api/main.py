@@ -20,13 +20,23 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _host_only(url: str) -> str:
+    """'scheme://user:pass@host:port/db' -> 'host:port' (or 'not configured')."""
+    if not url:
+        return "not configured"
+    if "://" not in url:
+        return "configured"
+    return url.split("://", 1)[1].split("@")[-1].split("/")[0]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
     logger.info("🚀 SmartCanopy API starting up...")
     logger.info(f"Environment: {'Development' if settings.debug else 'Production'}")
-    logger.info(f"Database: {settings.database_url.split('@')[1] if '@' in settings.database_url else 'configured'}")
-    logger.info(f"Redis: {settings.redis_url}")
+    # Log hosts only — never credentials
+    logger.info(f"Database: {_host_only(settings.database_url)}")
+    logger.info(f"Redis: {_host_only(settings.redis_url)}")
 
     yield
 
